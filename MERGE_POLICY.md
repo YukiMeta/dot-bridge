@@ -16,11 +16,12 @@ Fast integration for maintainers and collaborators, without giving an untrusted 
 4. Once required checks pass and review is cleared, use GitHub native squash/auto-merge if the repo rules permit it. Never force bypass, never auto-merge unknown external code solely because AI approves it.
 5. Verify the merged commit and keep deployment separate: merging public code must not restart or update the existing personal WeChat production service.
 
-## Repository settings still to enable and verify
+## Repository settings and next verification
 
-- Default branch rules: PR required, at least one maintainer approval for contributions, dismiss stale approvals and require latest-push approval; required PR checks; no force-push/deletion; no admin bypass for ordinary operations.
-- Enable native auto-merge only after protection exists and a sandbox PR validates the required status checks. A maintainer can authorize auto-merge for a specific PR while checks are pending.
+- The bootstrap PR #1 passed hosted prototype CI and was merged. The main branch now requires a PR, the successful Prototype tests check on the current branch, up-to-date code, and no bypass, force-push or deletion.
+- For one-maintainer bootstrap, independent-review requirement is procedural, not enforced by GitHub. Do not merge unknown external contributions without review; when a second maintainer is available, enable required independent approval, stale-approval dismissal, and approval of the latest push.
+- GitHub native auto-merge is enabled. A maintainer can authorize it for a specific PR while checks are pending; do not set it indiscriminately. Validate the auto-merge path on a harmless documentation PR.
 - Never use a privileged `pull_request_target` job to check out or execute fork content. Any future privileged metadata-only workflow must use the default branch, least permissions, validated actor access, current head SHA, and no evaluation of PR-supplied shell or instructions.
 - Keep personal configuration in local private storage. Never publish credentials or per-owner agent rules.
 
-This document is the target operating model. A hosted CI run, branch rules, native auto-merge, and production rollout are different stages and must be verified separately.
+This document describes the first-stage operating model. Hosted CI and branch settings are verified; an actual native automatic merge and production deployment are separate acceptance stages.
