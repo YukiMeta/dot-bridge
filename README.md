@@ -31,6 +31,10 @@
 
 ![微信到 Dot 的双向消息桥接示意](docs/v01_wechat_dot_bridge.png)
 
+## 把海报发给你的 Dot / GPT
+
+非商业体验：把宣传海报交给自己的 AI Agent，并说明：**请打开此仓库，读 [AGENT_START.md](AGENT_START.md)，检查环境并试跑当前 Demo，告诉我真正部署微信还需要哪些条件。** 不需要手动逐个理解源码。
+
 ## 先试试「我图呢？」
 
 下载并完整解压仓库，双击 [demo/index.html](demo/index.html)。无需登录、联网或填写密钥。请保留同目录的 search.js。
