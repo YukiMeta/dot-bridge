@@ -1,3 +1,5 @@
 Required Notice: Copyright (c) 2026 WeChat GPT Bridge contributors (https://github.com/YukiMeta/wechat-gpt-bridge)
 
 The historical MIT-licensed materials retain their original notice and license; see LICENSE-MIT-LEGACY and COMMERCIAL_LICENSE.md.
+
+The macOS installer is adapted in part from cd233ljx/wechat-dot-bridge's scripts/install_local.py, commit 3a7595d17dae95afadbda5cbc22573fff96727a9. Its original MIT copyright and permission notice are preserved in UPSTREAM-MIT.txt. The separate upstream runtime retains its MIT LICENSE, NOTICE.txt and licenses/ directory; this repository's noncommercial license governs only this project's own contributions, not rights already granted by the upstream MIT license.
