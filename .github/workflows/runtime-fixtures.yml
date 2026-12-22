@@ -1,0 +1,28 @@
+name: Pinned upstream runtime fixtures
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/runtime-fixtures.yml'
+      - 'prepare_runtime.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Test pinned upstream on isolated Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --no-checkout https://github.com/cd233ljx/wechat-dot-bridge.git upstream-runtime
+          cd upstream-runtime
+          git checkout --detach 3a7595d17dae95afadbda5cbc22573fff96727a9
+          test "$(git rev-parse HEAD)" = 3a7595d17dae95afadbda5cbc22573fff96727a9
+          python3 -m venv "$RUNNER_TEMP/uv-tool"
+          "$RUNNER_TEMP/uv-tool/bin/python" -m pip install --disable-pip-version-check uv==0.12.1
+          "$RUNNER_TEMP/uv-tool/bin/uv" sync --locked --all-extras --python 3.12
+          # No keys, tunnel, account binding, production network or installation.
+          "$RUNNER_TEMP/uv-tool/bin/uv" run --locked --all-extras python -m unittest discover -s tests -v
