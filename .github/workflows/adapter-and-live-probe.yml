@@ -1,0 +1,63 @@
+name: Adapter and isolated QR preflight
+
+on:
+  pull_request:
+    paths:
+      - 'install_macos.py'
+      - 'macos_service.sh'
+      - 'test_macos_setup.py'
+      - '.github/workflows/adapter-and-live-probe.yml'
+  workflow_dispatch:
+    inputs:
+      live_qr_probe:
+        description: 'Request one real unscanned Tencent QR in disposable state; never publish it'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  macos-fixtures:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test installer and simulated lifecycle on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/uv-tool"
+          "$RUNNER_TEMP/uv-tool/bin/python" -m pip install --disable-pip-version-check uv==0.12.1
+          PATH="$RUNNER_TEMP/uv-tool/bin:$PATH" python3 prepare_runtime.py --fetch
+          "$RUNNER_TEMP/uv-tool/bin/uv" sync --project bridge-runtime --locked --all-extras --python 3.12
+          MACOS_UPSTREAM_SOURCE="$PWD/bridge-runtime" python3 -B -m unittest -v test_macos_setup.py
+
+  live-qr-probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.live_qr_probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Test a single unscanned live QR request from disposable Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --no-checkout https://github.com/cd233ljx/wechat-dot-bridge.git qr-runtime
+          cd qr-runtime
+          git checkout --detach 3a7595d17dae95afadbda5cbc22573fff96727a9
+          test "$(git rev-parse HEAD)" = 3a7595d17dae95afadbda5cbc22573fff96727a9
+          python3 -m venv "$RUNNER_TEMP/uv-tool"
+          "$RUNNER_TEMP/uv-tool/bin/python" -m pip install --disable-pip-version-check uv==0.12.1
+          "$RUNNER_TEMP/uv-tool/bin/uv" sync --locked --all-extras --python 3.12
+          state="$(mktemp -d "$RUNNER_TEMP/qr-state.XXXXXX")"
+          chmod 700 "$state"
+          trap 'rm -rf -- "$state"' EXIT
+          .venv/bin/python -m wechat_dot_bridge --state-dir "$state" status | .venv/bin/python -c 'import json,sys;s=json.load(sys.stdin);assert not s["bound"] and not s["enabled"];print("fresh state, no account bound")'
+          .venv/bin/python -m wechat_dot_bridge --state-dir "$state" login-start > "$state/result.json"
+          .venv/bin/python -c 'import json,sys;s=json.load(open(sys.argv[1])); assert s["status"] in ("wait","scaned"); print("live QR challenge: "+s["status"])' "$state/result.json"
+          .venv/bin/python scripts/render_login_qr.py --state-dir "$state" --output "$state/probe.png" > /dev/null
+          test -s "$state/probe.png"
+          echo "Real QR rendered privately; NOT scanned, no account or Dot connected. Deleted on exit."
