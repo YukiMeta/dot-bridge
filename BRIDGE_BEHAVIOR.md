@@ -16,3 +16,7 @@ An isolated personal bridge pilot has received WeChat text and voice messages wi
 | Storage | Opt-in original preservation, provenance and retrieval, export/delete; avoid reading native history or favorites by default | Cross-day find original, delete/export and failure modes |
 
 The production pilot showed that a successful transcript does not guarantee that an event reached the agent. A reliable version requires delivery acknowledgment, retry with backoff, pending queue recovery and rate-limit diagnostics. Avoid parallel subscriptions that can create duplicate replies. Monitor actual received-to-replied latency and queue age. Installers, automatic recovery and cross-day retrieval remain unverified in the public version.
+
+## Responsiveness acceptance targets (not measured guarantees)
+
+Track timestamps at message receipt, transcript readiness, queue persistence, callback ACK, agent start, first acknowledgement, final reply accepted, and phone-side delivery where observable. Report P50/P95 for each step, queue age, duplicate replies, and delivery failures. Local receipt acknowledgement target: 2 seconds; simple question first meaningful reply target: 8 seconds where the agent transport permits. Long tasks should give a concise acknowledgement, then meaningful progress only. A new related message extends the work; cancel only the explicit task. Separate local queue recovery from rate-limited cloud agent execution; do not create duplicates to evade platform limits.
