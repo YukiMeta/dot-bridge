@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>我图呢？ · Dot Bridge</title>
+<style>
+*{box-sizing:border-box}body{background:#f7f6ee;color:#112e29;margin:0;font:16px/1.65 system-ui,sans-serif}main{width:min(94%,870px);margin:4vh auto;padding:0 12px}header{font:600 13px monospace;border-bottom:1px solid #a3b5ac;padding:16px 0;display:flex;justify-content:space-between}h1{font-size:clamp(44px,9vw,80px);letter-spacing:-.06em;margin:38px 0 0;line-height:1.2}p{margin:10px 0 20px}button,input{font:inherit;border:none;border-radius:12px;padding:11px 16px}button,a{cursor:pointer;color:#fff;background:#124635}form{display:flex;gap:6px;margin-bottom:14px}input{flex:1;min-width:0;border:1px solid #9faea0}nav button{background:#e3eadf;color:#234837;font-size:14px;margin:0 5px 6px 0;padding:6px 12px}small{display:block;color:#46645b;font-size:13px;margin-top:22px}article{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:16px}section{background:white;padding:12px;border-radius:18px}img{width:100%;max-height:255px;display:block;object-fit:contain;border-radius:12px}a{display:inline-block;text-decoration:none;padding:5px 12px;font-size:14px;border-radius:10px}h3{margin:9px 0}#result{font-weight:bold;margin-top:25px}
+</style>
+<main><header><span>● DOT BRIDGE</span><span>01 / 本地演示</span></header>
+<h1>我图呢？</h1><p>记不住文件名，试试你还记得的那一点。</p>
+<form><input aria-label="查找合成样图" value="上周那张蓝色沙发" maxlength="80"><button>找图</button></form>
+<nav><button>蓝色那张</button><button>上周的猫猫点头</button><button>本周的单椅</button><button>红色沙发</button></nav>
+<p id="result" role="status"></p><article></article>
+<small>离线演示 · 仅 3 张合成图，按预设标签匹配。以 12 月 22 日为演示当天。未识别的词可能被忽略，请核对候选图。无上传、无联网、无微信接入。</small></main>
+<script src="search.js"></script>
+<script>
+const input=document.querySelector('input'), output=document.querySelector('article');
+function show(){
+ const hits=findItems(input.value);
+ document.querySelector('#result').textContent=hits.length===0?'这三张里没找到。换个关键词试试。':hits.length===1?'找到一张，看看对不对。':'有几张可能是，选一下。';
+ output.replaceChildren();
+ for(const hit of hits){
+  const cell=document.createElement('section'),img=document.createElement('img'),h=document.createElement('h3'),a=document.createElement('a');
+  img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg(hit));img.alt=hit.name;
+  h.textContent=hit.name+' · '+hit.date;a.href=img.src;a.download=hit.id+'.svg';a.textContent='下载样图 SVG';
+  cell.append(img,h,a);output.append(cell);
+ }
+}
+document.querySelector('form').onsubmit=e=>{e.preventDefault();show()};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{input.value=b.textContent;show()});
+show();
+</script></html>
