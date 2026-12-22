@@ -1,10 +1,10 @@
-# WeChat Dot Bridge · 把 OpenAI Dot 带进微信
+# WeChat GPT Bridge · 把 OpenAI Dot 带进微信
 
-**一个微信对话框，顶三样东西。** Bring your existing OpenAI Dot to WeChat.
+**把前沿的 Personal Agent 装进你最熟悉的入口：微信。** Bring your existing OpenAI Dot to WeChat.
 
 随手扔像文件传输助手，攒下来像微信收藏，有事直接问自己的 Dot。无需为了 AI 再切一个 App，也不用另建一个模型机器人。
 
-![WeChat Dot Bridge 产品愿景：垃圾箱、收藏夹和个人 Agent 合一](docs/v02_product_value.png)
+![WeChat GPT Bridge 产品愿景：垃圾箱、收藏夹和个人 Agent 合一](docs/v02_product_value.png)
 
 *产品愿景示意图，展示目标体验而非现有功能截图。“带不走”指持续积累所产生的价值与使用习惯；产品仍应支持数据导出和删除，不靠锁住用户资料留存。*
 
@@ -63,6 +63,12 @@
 | 微信语音转写、图片回复 | 私有试验环境已验证，连续消息失败需恢复；公共版未集成 |
 | 稳定订阅、扫码向导、断线自动恢复 | 待独立端到端测试 |
 | 原件持久保存、图像识别、公众号全文、视频号字幕、本地敏感识别 | 产品规划，按输入类型分别验收 |
+
+## 源码许可与商业授权
+
+当前新版本采用 [PolyForm Noncommercial 1.0.0](LICENSE)：允许许可范围内的非商业阅读、使用、修改和分享；超出许可范围的商业使用须获得权利人另行书面授权。这是源码可见（source-available）项目，不是 OSI 定义的开源软件。
+
+有关商业授权、历史 MIT 版本和未来贡献权利，请阅读 [商业授权说明](COMMERCIAL_LICENSE.md)。
 
 ## 开发与贡献
 
