@@ -17,6 +17,8 @@
 
 ## 从零开始
 
+**优先使用 [BUNDLE_INSTALL.md](BUNDLE_INSTALL.md)** 的整包安装器，自动生成一个 Tunnel profile、一个 MCP（15 项工具）和一套新服务；以下保留原 11 项通信工具的底层参考流程。
+
 可以把 [DOT_AUTO_SETUP.md](DOT_AUTO_SETUP.md) 发给自己的 Dot，由它在授权后按检查点协助安装。
 
 在**准备持久部署的 Linux 主机**上，确认 git、Python 3.11+ 和 uv。先确认本人现有 Dot、OpenAI Platform Tunnel 相关权限、ChatGPT 私人开发者插件及 MCP Events 权限。仅有 ChatGPT 订阅并不保证所有这些能力开放。

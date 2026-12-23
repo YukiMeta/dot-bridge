@@ -1,0 +1,47 @@
+# 一次添加：一个私有 MCP，扫码连接自己的 Dot（实验版）
+
+这条是新的**整包**安装路线。它仍采用真实固定 MIT 微信运行时，并在同一个 MCP 里提供 Vault 的 4 个工具；不依赖作者的 Mac、Tunnel 或微信账号。当前安装器只能生成新的独立配置和系统服务，还没有验证新用户实际扫码、手机收发或宿主重启。开通账号和扫码必须由本人操作。先读 [RUNTIME.md](RUNTIME.md) 与 [VAULT_SETUP.md](VAULT_SETUP.md)。
+
+## 1. 把海报发给 Dot，由 Dot 准备常驻宿主
+
+使用本人已授权、常联网的 Linux 或 macOS 主机（Linux VPS 也行，勿购买未批准的主机）。检出本仓库并检查上游、安装器和 [许可](LICENSE)。依次执行：
+
+```sh
+python3 prepare_runtime.py --fetch
+python3 prepare_runtime.py --test
+```
+
+从 [官方 tunnel-client 发行页](https://github.com/openai/tunnel-client/releases/latest) 下载当前主机架构的二进制并核验官方 SHA256。确认网络可达微信和 OpenAI。不要通过改安全设置绕过 DNS/代理错误。
+
+## 2. 用户授权一次 OpenAI Tunnel，Dot 生成整包
+
+本人创建或选择自己的合适 Tunnel，运行密钥使用上游 `scripts/save_runtime_key.py` 安全录入，保留为本人专用 `0600` 文件。不要把密钥或扫码信息发给 Dot 对话、命令参数或仓库。安装器只需要密钥文件的位置。
+
+本人确认新的独立归档目录、本机私有权限和服务常驻范围后，由 Dot 在宿主运行如下命令。占位路径和 Tunnel ID 由本人官方界面提供，而非照抄：
+
+```sh
+python3 install_bundle.py \
+  --tunnel-bin /ABSOLUTE/OFFICIAL/tunnel-client \
+  --tunnel-id YOUR_VERIFIED_TUNNEL_ID \
+  --key-file /ABSOLUTE/PRIVATE/tunnel-runtime-key \
+  --vault-dir /ABSOLUTE/NEW-PRIVATE-ARCHIVE \
+  --enable-vault
+```
+
+生成独立的 `wechat-gpt-bridge` CLI、`bridge.json`、唯一 `main` 通道的 `tunnel.yaml`，以及 Linux user systemd 或 Mac LaunchAgent。状态和归档必须全新；任何旧目标拒绝覆盖。Linux 默认服务 `wechat-gpt-bridge.service`，Mac 默认 `com.wechat-gpt-bridge`，不使用上游服务名。配置中的 Vault 命令由安装器合成；不再需要用户编辑 YAML。其路径、权限和一通道已做合成测试，不会启动服务。`key_ready:false` 时先让本人安全配置密钥，不启动。
+
+## 3. 加一次 MCP，然后扫码微信
+
+Dot 在本人授权后启动刚才生成的**新**服务（此时尚无绑定）以支持工具发现。Linux 默认目录用 `systemctl --user daemon-reload` 然后 `systemctl --user start wechat-gpt-bridge.service`；Mac 使用 `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.wechat-gpt-bridge.plist"` 后检查是否启动，必要时 `launchctl kickstart "gui/$(id -u)/com.wechat-gpt-bridge"`（不使用 `-k`）。如选自定义服务目录，用安装器返回的路径及相应系统管理方式。启动失败查 health/ready，不创建第二实例。本人另行选择是否开机自启；Mac 登录后才能常驻，Linux 用户服务在退出登录后的行为需要实测。
+
+在本人 ChatGPT 的 Plugins 中只添加一次私人 MCP（Connection: Tunnel），确认 11 个微信工具 + 4 个 Vault 工具和 `weixin.message`。只在本人私有授权边界内启用，禁止复制给别人使用自己的 Tunnel 或配置。[官方 Tunnel 指南](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。
+
+随后由 Dot 停止刚创建的新服务，运行已生成的普通 CLI 的 `login-start`、用固定上游 `scripts/render_login_qr.py` 在本机显示新二维码，由本人微信扫码；`login-poll` 确认后清理临时二维码。保留接收暂停，确保与现有微信绑定没有第二消费者。详见 [上游固定登录指南](https://github.com/cd233ljx/wechat-dot-bridge/blob/3a7595d17dae95afadbda5cbc22573fff96727a9/docs/INSTALL.md)。
+
+在确认回调域名和签名验证、单消费者及本人授权后，按 [DOT_AUTO_SETUP.md](DOT_AUTO_SETUP.md) 启动唯一接收与订阅；若需要停止新服务再执行 `resume --confirm-single-consumer`，由 Dot 操作新服务，不触碰旧服务。按实际授权设置已验证回调域名，绝不禁用 TLS / 地址检查；按真实订阅期限续约。
+
+## 4. 真正验收
+
+用户在手机微信发唯一标记的文字并确认对应回复可见；发送无敏感图片并明确请求保存、添加标签，换日后查询和返还原件；核对手机接收文件、字节完整性、重启恢复、重复消息处理以及订阅续期。API accepted 和测试夹具都不是手机收到。没有远端主机授权、账号授权或本人扫码时，准确标明阻塞，只完成无需本人的步骤。
+
+本地执行 7 项安装器合成测试：Linux、macOS 生成一通道一个服务、路径与权限、旧状态拒绝、旧配置不覆盖、目录冲突/符号链接拒绝、密钥权限及代理验证。未触发定时服务、账号绑定或联网。另新增生成命令的真实 stdio 测试：在 GitHub Linux runner 启动未绑定进程，发现 15 个工具与 Events 并查询未绑定状态。当前临时测试机的 Unix socket 被禁用，无法本地通过这个进程测试，待 CI 结果。即使 CI 通过，仍须在真实持久宿主完成扫码和手机验收。
