@@ -10,6 +10,7 @@ import base64
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -20,10 +21,13 @@ import sys
 import tempfile
 import threading
 import unicodedata
+import zipfile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_BYTES = 20 * 1024**2
 DEFAULT_QUOTA = 1024**3
+EXPORT_MAX = 18 * 1024**2
+EXPORT_COUNT = 10
 ID = {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
 DAY = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
 KINDS = {"type": "string", "enum": ["image", "video", "voice", "file"]}
@@ -34,7 +38,7 @@ def _tool(name, description, properties, required, readonly):
             "inputSchema": {"type": "object", "properties": properties,
                             "required": required, "additionalProperties": False},
             "annotations": {"readOnlyHint": readonly, "destructiveHint": name == "vault_trash",
-                            "idempotentHint": True, "openWorldHint": name in ("vault_return", "vault_video_frame")}}
+                            "idempotentHint": True, "openWorldHint": name in ("vault_return", "vault_video_frame", "vault_export")}}
 
 
 TOOLS = [
@@ -59,6 +63,13 @@ TOOLS = [
           {"message_id": ID, "vault_id": ID, "second": {"type": "integer", "minimum": 0, "maximum": 30},
            "processing_id": ID, "revision": {"type": "integer", "minimum": 1}, "reply_key": ID},
           ["message_id", "vault_id", "second", "processing_id", "revision", "reply_key"], False),
+    _tool("vault_export", "On explicit owner confirmation, export only the listed active archive item IDs and revisions as one portable ZIP containing exact bytes and a manifest (names, dates, tags, hashes). At most 10 files / 18 MiB total. Only reply to current owner message with active lease; no automatic export, whole archive, other recipient or path.",
+          {"message_id": ID, "items": {"type": "array", "minItems": 1, "maxItems": EXPORT_COUNT,
+           "items": {"type": "object", "properties": {"vault_id": ID, "expected_revision": {"type": "integer", "minimum": 1}},
+                     "required": ["vault_id", "expected_revision"], "additionalProperties": False}},
+           "confirmed_by_owner": {"type": "boolean", "const": True}, "processing_id": ID,
+           "revision": {"type": "integer", "minimum": 1}, "reply_key": ID},
+          ["message_id", "items", "confirmed_by_owner", "processing_id", "revision", "reply_key"], False),
     _tool("vault_status", "Read active/trash counts and bytes of this owner's archive, not paths or content. Both count toward quota.", {}, [], True),
 ]
 
@@ -280,6 +291,49 @@ class Vault:
                        (target, scope, item_id, expected_revision))
             return self.metadata(db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item_id)).fetchone())
 
+    def export(self, scope, items, confirmed_by_owner):
+        if confirmed_by_owner is not True:
+            raise _error("vault_owner_confirmation_required")
+        if not 1 <= len(items) <= EXPORT_COUNT or len({i["vault_id"] for i in items}) != len(items):
+            raise _error("vault_export_selection_invalid")
+        # One read snapshot: no arbitrary paths, no chat content, no account IDs.
+        with self.db() as db:
+            db.execute("BEGIN")
+            rows = []
+            total = 0
+            for item in items:
+                row = db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item["vault_id"])).fetchone()
+                if not row:
+                    raise _error("vault_unknown_item")
+                if row["trashed"]:
+                    raise _error("vault_item_trashed")
+                if row["revision"] != item["expected_revision"]:
+                    raise _error("vault_stale_revision")
+                total += row["size"]
+                if total > EXPORT_MAX:
+                    raise _error("vault_export_too_large")
+                rows.append(row)
+            buffer = io.BytesIO()
+            manifest = []
+            with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+                for n, row in enumerate(rows, 1):
+                    data = self._read_blob(self.blob(scope, row["day"], row["digest"]), row["digest"], row["size"])
+                    meta = self.metadata(row)
+                    # Never use the original filename as a filesystem or ZIP path.
+                    suffix = Path(meta["name"]).suffix.lower()
+                    if not re.fullmatch(r"\.[a-z0-9]{1,8}", suffix):
+                        suffix = ".bin"
+                    entry = f"files/{n:02d}{suffix}"
+                    archive.writestr(zipfile.ZipInfo(entry), data)
+                    meta["entry"] = entry
+                    manifest.append(meta)
+                archive.writestr(zipfile.ZipInfo("manifest.json"), json.dumps(
+                    {"format": "wechat-gpt-bridge-vault-export-v1", "items": manifest},
+                    ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8"))
+            if buffer.tell() > MAX_BYTES:
+                raise _error("vault_export_too_large")
+            return buffer.getvalue()
+
     def status(self, scope):
         with self.db() as db:
             active = db.execute("SELECT count(*),coalesce(sum(size),0) FROM items WHERE owner_scope=? AND trashed=0", (scope,)).fetchone()
@@ -378,6 +432,21 @@ def adapter_class(vault):
                     elif name in ("vault_trash", "vault_restore"):
                         result = vault.set_trashed(scope, args["vault_id"], args["expected_revision"],
                                                    name == "vault_trash", args["confirmed_by_owner"])
+                    elif name == "vault_export":
+                        if not binding["enabled"] or binding["status"] != "ready":
+                            raise BridgeError("account_disabled")
+                        mid = args["message_id"]
+                        store._message(mid, binding)
+                        work = store.work_status(mid)
+                        if (not work or work["state"] != "active" or work["processing_id"] != args["processing_id"]
+                                or work["revision"] != args["revision"]):
+                            raise BridgeError("vault_active_lease_required")
+                        payload = vault.export(scope, args["items"], args["confirmed_by_owner"])
+                        staged = store.stage_import(payload, "file", "vault-export.zip")
+                        return self.bridge._call({"name": "reply_weixin_attachment", "arguments": {
+                            "message_id": mid, "attachment_id": staged["attachment_id"],
+                            "processing_id": args["processing_id"], "revision": args["revision"],
+                            "reply_key": args["reply_key"], "final": True}})
                     elif name == "vault_status":
                         result = vault.status(scope)
                     else:

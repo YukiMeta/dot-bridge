@@ -68,7 +68,8 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 19)
+        self.assertEqual(len(tools), 20)
+        self.assertIn("vault_export", tools)
         self.assertIn("vault_preview", tools)
         self.assertIn("vault_trash", tools)
         self.assertIn("vault_restore", tools)
@@ -287,6 +288,63 @@ class VaultTests(unittest.TestCase):
         self.call("vault_trash", vault_id=video["vault_id"], expected_revision=1, confirmed_by_owner=True)
         self.assertTrue(self.call("vault_video_frame", **{**args,"vault_id":video["vault_id"]})["isError"])
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM replies WHERE message_id=?", (mid,)).fetchone()[0], 0)
+
+    def test_export_selected_exact_files_to_owner_queue(self):
+        import json, zipfile
+        _, _, first = self.save()
+        scope = self.vault.scope(self.store.get_binding())
+        second = self.vault.save(scope, "selected", self.clock, "../../escape.txt", "file", b"exact second file", ["文档"])
+        self.vault.save(scope, "unselected", self.clock, "private.txt", "file", b"unselected", [])
+        mid = self.inbound("2", "export these two", media=False)
+        work = self.call("read_weixin_message", message_id=mid)["structuredContent"]["processing"]
+        args = dict(message_id=mid, items=[{"vault_id": item["vault_id"], "expected_revision": item["revision"]} for item in (first, second)],
+                    confirmed_by_owner=True, processing_id=work["processing_id"], revision=work["revision"], reply_key="export")
+        reply = self.call("vault_export", **args)
+        self.assertFalse(reply["isError"], reply)
+        self.assertEqual(reply["structuredContent"]["status"], "queued")
+        row = self.store.db.execute("SELECT attachment_id FROM replies WHERE message_id=?", (mid,)).fetchone()
+        attachment = self.store.read_attachment(row["attachment_id"])
+        self.assertEqual(attachment["name"], "vault-export.zip")
+        with zipfile.ZipFile(io.BytesIO(attachment["data"])) as archive:
+            self.assertEqual(archive.namelist(), ["files/01.png", "files/02.txt", "manifest.json"])
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual([item["vault_id"] for item in manifest["items"]], [first["vault_id"], second["vault_id"]])
+            for expected, meta in zip((self.picture, b"exact second file"), manifest["items"]):
+                self.assertEqual(archive.read(meta["entry"]), expected)
+                self.assertEqual(hashlib.sha256(expected).hexdigest(), meta["sha256"])
+            self.assertEqual(manifest["items"][1]["name"], "../../escape.txt")
+        self.assertTrue(self.call("vault_export", **args)["isError"])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM replies WHERE message_id=?", (mid,)).fetchone()[0], 1)
+        self.assertEqual(self.vault.read(scope, second["vault_id"])[1], b"exact second file")
+
+    def test_export_rejects_unsafe_selection_and_lease(self):
+        _, _, saved = self.save()
+        scope = self.vault.scope(self.store.get_binding())
+        foreign = self.vault.save("a"*64, "foreign", self.clock, "secret.txt", "file", b"foreign", [])
+        selected = {"vault_id": saved["vault_id"], "expected_revision": 1}
+        mid = self.inbound("2", "export", media=False)
+        work = self.call("read_weixin_message", message_id=mid)["structuredContent"]["processing"]
+        args = dict(message_id=mid, items=[selected], confirmed_by_owner=True,
+                    processing_id=work["processing_id"], revision=work["revision"], reply_key="export")
+        for invalid in (dict(items=[selected, selected]), dict(items=[{"vault_id": foreign["vault_id"], "expected_revision":1}]),
+                        dict(items=[{**selected, "expected_revision":2}]), dict(revision=work["revision"]+1)):
+            self.assertTrue(self.call("vault_export", **{**args, **invalid})["isError"])
+        bad = self.request("tools/call", {"name":"vault_export", "arguments":{**args, "confirmed_by_owner":False}})
+        self.assertTrue("error" in bad or bad["result"]["isError"])
+        self.call("vault_trash", vault_id=saved["vault_id"], expected_revision=1, confirmed_by_owner=True)
+        self.assertTrue(self.call("vault_export", **args)["isError"])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM replies WHERE message_id=?", (mid,)).fetchone()[0], 0)
+
+    def test_export_rejects_corruption_and_over_budget(self):
+        _, _, saved = self.save()
+        scope = self.vault.scope(self.store.get_binding())
+        item = {"vault_id":saved["vault_id"], "expected_revision":1}
+        large = self.vault.save(scope, "oversize", self.clock, "large.bin", "file", b"x"*(18*1024**2), [])
+        with self.assertRaisesRegex(Exception, "vault_export_too_large"):
+            self.vault.export(scope, [item, {"vault_id":large["vault_id"], "expected_revision":1}], True)
+        self.vault.blob(scope, saved["date_utc"], saved["sha256"]).write_bytes(b"corrupt")
+        with self.assertRaisesRegex(Exception, "vault_integrity_failed"):
+            self.vault.export(scope, [item], True)
 
     def test_integrity_fail_closed(self):
         _, _, saved = self.save()
