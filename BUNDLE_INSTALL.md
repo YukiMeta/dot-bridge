@@ -11,9 +11,13 @@
 使用本人已授权、常联网的 Linux 或 macOS 主机（Linux VPS 也行，勿购买未批准的主机）。检出本仓库并检查上游、安装器和 [许可](LICENSE)。依次执行：
 
 ```sh
+python3 prepare_runtime.py --host-check
+# 仅当 host_ready_to_prepare:true 后继续：
 python3 prepare_runtime.py --fetch
 python3 prepare_runtime.py --test
 ```
+
+宿主预检只检查 OS、Python/git/uv、私有临时 Unix socket 可用性及当前用户服务管理器，输出不含路径、账号或密钥。临时 socket 会删除，不启动服务、不联网。退出 2 时查看失败项，先换合适常驻宿主或修复环境，勿绕过沙箱。即使通过也不代表已经验证宿主常驻、账号联通或手机送达。
 
 从 [官方 tunnel-client 发行页](https://github.com/openai/tunnel-client/releases/latest) 下载当前主机架构的二进制并核验官方 SHA256。确认网络可达微信和 OpenAI。不要通过改安全设置绕过 DNS/代理错误。独立 Linux 已通过 [真实未扫码 QR 预检](https://github.com/YukiMeta/wechat-gpt-bridge/actions/runs/51236280297)，详情见 [QR_PREFLIGHT.md](QR_PREFLIGHT.md)；真实账号绑定还没有验收。
 
@@ -38,7 +42,7 @@ python3 install_bundle.py \
 
 ## 3. 加一次 MCP，然后扫码微信
 
-Dot 在本人授权后启动刚才生成的**新**服务（此时尚无绑定）以支持工具发现。Linux 默认目录用 `systemctl --user daemon-reload` 然后 `systemctl --user start wechat-gpt-bridge.service`；Mac 使用 `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.wechat-gpt-bridge.plist"` 后检查是否启动，必要时 `launchctl kickstart "gui/$(id -u)/com.wechat-gpt-bridge"`（不使用 `-k`）。如选自定义服务目录，用安装器返回的路径及相应系统管理方式。启动失败查 health/ready，不创建第二实例。本人另行选择是否开机自启；Mac 登录后才能常驻，Linux 用户服务在退出登录后的行为需要实测。
+Dot 在本人授权后启动刚才生成的**新**服务（此时尚无绑定）以支持工具发现。Linux 默认目录用 `systemctl --user daemon-reload` 然后 `systemctl --user start wechat-gpt-bridge.service`；Mac 使用 `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.wechat-gpt-bridge.plist"` 后检查是否启动，必要时 `launchctl kickstart "gui/$(id -u)/com.wechat-gpt-bridge"`（不使用 `-k`）。如选自定义服务目录，用安装器返回的路径及相应系统管理方式。启动后用上游 `scripts/check_runtime.py --command` 指向新安装的 `wechat-gpt-bridge` CLI，传入本人新实例的 `--key-file`、`--state-dir` 和 `--config` 路径（不是旧桥接路径）；检查 key_ready、tunnel_healthy、tunnel_ready 后再添加 MCP。切勿公开完整输出，其中可能包含私人运行状态。启动失败查 health/ready，不创建第二实例。本人另行选择是否开机自启；Mac 登录后才能常驻，Linux 用户服务在退出登录后的行为需要实测。
 
 在本人 ChatGPT 的 Plugins 中只添加一次私人 MCP（Connection: Tunnel），确认 11 个微信工具 + 13 个 Vault 工具和 `weixin.message`。只在本人私有授权边界内启用，禁止复制给别人使用自己的 Tunnel 或配置。[官方 Tunnel 指南](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。
 
