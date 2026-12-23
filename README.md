@@ -20,7 +20,7 @@ python3 prepare_runtime.py --fetch         # 下载固定版本源码，不启�
 python3 prepare_runtime.py --test          # 明确同意后试跑上游锁定依赖与测试
 ```
 
-新增 [单一 MCP 私人收件箱](VAULT_SETUP.md) 实验扩展：同一 Tunnel 暴露 11 个通信工具和 5 个本地归档工具；本人显式保存附件后，即使桥接缓存过期仍可按用户所在时区的日期与标签查询、预览候选并回传原件。已通过固定上游 SDK/Store 合成测试，独立真实账号、自动安装和手机收件仍未验收。
+新增 [单一 MCP 私人收件箱](VAULT_SETUP.md) 实验扩展：同一 Tunnel 暴露 11 个通信工具和 7 个本地归档工具；本人显式保存附件后，即使桥接缓存过期仍可按用户所在时区的日期与标签查询、预览候选、撤销归档并恢复、回传原件。已通过固定上游 SDK/Store 合成测试，独立真实账号、自动安装和手机收件仍未验收。
 
 另提供 [macOS launchd 实验安装器](MACOS_SETUP.md)，兼容本人常驻 Mac，但不依赖作者设备。需要自己的长期在线 Linux 主机或 Mac，以及 ChatGPT 开发者插件、Secure MCP Tunnel 和 MCP Events 权限。缺少权限时不得改用他人的连接或密钥。
 

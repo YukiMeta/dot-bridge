@@ -39,7 +39,7 @@ class BundleStdioTests(unittest.TestCase):
                     d=request(1,'server/discover',{})['result']
                     self.assertIn('events',d['capabilities'])
                     names={tool['name'] for tool in request(2,'tools/list',{})['result']['tools']}
-                    self.assertEqual(len(names),16);self.assertIn('vault_return',names);self.assertIn('vault_preview',names)
+                    self.assertEqual(len(names),18);self.assertIn('vault_return',names);self.assertIn('vault_preview',names);self.assertIn('vault_trash',names);self.assertIn('vault_restore',names)
                     r=request(3,'tools/call',{'name':'get_weixin_status','arguments':{}})['result']['structuredContent']
                     self.assertFalse(r['bound'])
                 finally:

@@ -33,7 +33,7 @@ def _tool(name, description, properties, required, readonly):
     return {"name": name, "description": description,
             "inputSchema": {"type": "object", "properties": properties,
                             "required": required, "additionalProperties": False},
-            "annotations": {"readOnlyHint": readonly, "destructiveHint": False,
+            "annotations": {"readOnlyHint": readonly, "destructiveHint": name == "vault_trash",
                             "idempotentHint": True, "openWorldHint": name == "vault_return"}}
 
 
@@ -41,15 +41,21 @@ TOOLS = [
     _tool("vault_save", "Archive one explicitly requested attachment from this owner's inbound message. Never archive by default. Tags are user-approved descriptors; do not store secrets.",
           {"message_id": ID, "attachment_id": ID, "tags": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 80}}},
           ["message_id", "attachment_id"], False),
-    _tool("vault_search", "Search only explicitly archived owner files. Dates are inclusive in the explicit time_zone (IANA, defaults to UTC). For older records with an uncertain day, confirm candidates. Use short keywords or tags; when ambiguous show candidates, do not guess.",
+    _tool("vault_search", "Search only explicitly archived owner files; active items by default, state=trash only for owner-requested recovery. Dates are inclusive in the explicit time_zone (IANA, defaults to UTC). For older records with an uncertain day, confirm candidates. Use short keywords or tags; when ambiguous show candidates, do not guess.",
           {"query": {"type": "string", "maxLength": 240}, "from_date": DAY, "to_date": DAY,
-           "kind": KINDS, "time_zone": {"type": "string", "maxLength": 64}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, [], True),
+           "kind": KINDS, "state": {"type": "string", "enum": ["active", "trash"]}, "time_zone": {"type": "string", "maxLength": 64}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, [], True),
     _tool("vault_preview", "Read a bounded image preview of one owner-selected archived candidate, only when relevant to the owner request. Preview goes to this personal Dot, not WeChat; never use it to scan the entire archive.",
           {"vault_id": ID}, ["vault_id"], True),
     _tool("vault_return", "Return one previously selected archive item as a file to the current owner's inbound message. Exact archived bytes; no automatic resend. Requires the current processing lease.",
           {"message_id": ID, "vault_id": ID, "processing_id": ID, "revision": {"type": "integer", "minimum": 1}, "reply_key": ID},
           ["message_id", "vault_id", "processing_id", "revision", "reply_key"], False),
-    _tool("vault_status", "Read counts and bytes of this owner's archive, not paths or content.", {}, [], True),
+    _tool("vault_trash", "Move one archive item into reversible trash. Ask owner to confirm that exact ID; no batch, no automatic deletion. Trash stays on disk and counts toward quota. This does not erase WeChat messages, delivered copies or backups.",
+          {"vault_id": ID, "expected_revision": {"type": "integer", "minimum": 1}, "confirmed_by_owner": {"type": "boolean", "const": True}},
+          ["vault_id", "expected_revision", "confirmed_by_owner"], False),
+    _tool("vault_restore", "Restore one selected trashed archive item only on the owner's explicit request, using its current revision. Confirm the original file is intact before restoring.",
+          {"vault_id": ID, "expected_revision": {"type": "integer", "minimum": 1}, "confirmed_by_owner": {"type": "boolean", "const": True}},
+          ["vault_id", "expected_revision", "confirmed_by_owner"], False),
+    _tool("vault_status", "Read active/trash counts and bytes of this owner's archive, not paths or content. Both count toward quota.", {}, [], True),
 ]
 
 
@@ -96,6 +102,11 @@ class Vault:
                 search_text TEXT NOT NULL, PRIMARY KEY(owner_scope,id))""")
             if "created_at" not in {c[1] for c in db.execute("PRAGMA table_info(items)")}:
                 db.execute("ALTER TABLE items ADD COLUMN created_at REAL")
+            columns = {c[1] for c in db.execute("PRAGMA table_info(items)")}
+            if "trashed" not in columns:
+                db.execute("ALTER TABLE items ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0")
+            if "revision" not in columns:
+                db.execute("ALTER TABLE items ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
             db.execute("CREATE INDEX IF NOT EXISTS item_dates ON items(owner_scope,day,kind)")
 
     @contextmanager
@@ -178,7 +189,8 @@ class Vault:
         stamp = row["created_at"]
         value = {"vault_id": row["id"], "date_utc": row["day"], "name": row["name"],
                  "kind": row["kind"], "sha256": row["digest"], "bytes": row["size"], "tags": json.loads(row["tags"]),
-                 "date_precision": "day" if stamp is None else "timestamp"}
+                 "date_precision": "day" if stamp is None else "timestamp",
+                 "state": "trash" if row["trashed"] else "active", "revision": row["revision"]}
         if stamp is not None:
             instant = datetime.fromtimestamp(stamp, timezone.utc)
             value["created_at_utc"] = instant.isoformat()
@@ -186,7 +198,7 @@ class Vault:
                 value["date_local"] = instant.astimezone(zone).date().isoformat()
         return value
 
-    def search(self, scope, query="", from_date=None, to_date=None, kind=None, limit=10, time_zone="UTC"):
+    def search(self, scope, query="", from_date=None, to_date=None, kind=None, limit=10, time_zone="UTC", state="active"):
         try:
             zone = ZoneInfo(time_zone)
         except (ZoneInfoNotFoundError, ValueError):
@@ -202,9 +214,11 @@ class Vault:
         except (ValueError, OverflowError):
             raise _error("vault_invalid_dates") from None
         terms = _norm(query).split()
-        if not (terms or from_date or to_date or kind):
+        if state not in ("active", "trash"):
+            raise _error("vault_invalid_state")
+        if not (terms or from_date or to_date or kind or state == "trash"):
             raise _error("vault_query_required")
-        filters, args = ["owner_scope=?"], [scope]
+        filters, args = ["owner_scope=?", "trashed=?"], [scope, int(state == "trash")]
         # Legacy rows recorded only the UTC day. Return all possible overlaps,
         # explicitly marked as day precision rather than inventing a timestamp.
         if start is not None:
@@ -220,7 +234,7 @@ class Vault:
         with self.db() as db:
             rows = db.execute("SELECT * FROM items WHERE " + " AND ".join(filters) + " ORDER BY day DESC,created_at DESC,id LIMIT ?", (*args, limit+1)).fetchall()
         return {"items": [self.metadata(row, zone if time_zone != "UTC" else None) for row in rows[:limit]],
-                "more": len(rows)>limit, "time_zone": time_zone}
+                "more": len(rows)>limit, "time_zone": time_zone, "state": state}
 
     def preview(self, scope, item_id):
         from wechat_dot_bridge.media import image_preview
@@ -237,12 +251,37 @@ class Vault:
             row = db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item_id)).fetchone()
             if not row:
                 raise _error("vault_unknown_item")
+            if row["trashed"]:
+                raise _error("vault_item_trashed")
             return self.metadata(row), self._read_blob(self.blob(scope, row["day"], row["digest"]), row["digest"], row["size"])
+
+    def set_trashed(self, scope, item_id, expected_revision, trashed, confirmed_by_owner):
+        if confirmed_by_owner is not True:
+            raise _error("vault_owner_confirmation_required")
+        target = int(trashed)
+        with self.db() as db:
+            # A write transaction serializes checks and revisions across processes.
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item_id)).fetchone()
+            if not row:
+                raise _error("vault_unknown_item")
+            revision = row["revision"]
+            if row["trashed"] == target and expected_revision in (revision, revision-1):
+                return self.metadata(row)
+            if revision != expected_revision:
+                raise _error("vault_stale_revision")
+            if not trashed:
+                self._read_blob(self.blob(scope, row["day"], row["digest"]), row["digest"], row["size"])
+            db.execute("UPDATE items SET trashed=?, revision=revision+1 WHERE owner_scope=? AND id=? AND revision=?",
+                       (target, scope, item_id, expected_revision))
+            return self.metadata(db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item_id)).fetchone())
 
     def status(self, scope):
         with self.db() as db:
-            count, total = db.execute("SELECT count(*),coalesce(sum(size),0) FROM items WHERE owner_scope=?", (scope,)).fetchone()
-        return {"files": count, "bytes": total, "quota_bytes": self.quota}
+            active = db.execute("SELECT count(*),coalesce(sum(size),0) FROM items WHERE owner_scope=? AND trashed=0", (scope,)).fetchone()
+            trash = db.execute("SELECT count(*),coalesce(sum(size),0) FROM items WHERE owner_scope=? AND trashed=1", (scope,)).fetchone()
+        return {"files": active[0], "bytes": active[1], "trash_files": trash[0], "trash_bytes": trash[1],
+                "total_bytes": active[1]+trash[1], "quota_bytes": self.quota}
 
 
 def adapter_class(vault):
@@ -289,6 +328,9 @@ def adapter_class(vault):
                     elif name == "vault_preview":
                         result, preview = vault.preview(scope, args["vault_id"])
                         preview_content.append(preview)
+                    elif name in ("vault_trash", "vault_restore"):
+                        result = vault.set_trashed(scope, args["vault_id"], args["expected_revision"],
+                                                   name == "vault_trash", args["confirmed_by_owner"])
                     elif name == "vault_status":
                         result = vault.status(scope)
                     else:
