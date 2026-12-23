@@ -68,7 +68,8 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 23)
+        self.assertEqual(len(tools), 24)
+        self.assertIn("vault_read_text", tools)
         self.assertIn("vault_note_set_state", tools)
         self.assertIn("vault_note_save", tools)
         self.assertIn("vault_note_search", tools)
@@ -461,6 +462,58 @@ class VaultTests(unittest.TestCase):
         self.call("vault_note_set_state",note_id="note-1",expected_revision=1,state="trash",confirmed_by_owner=True)
         with self.assertRaisesRegex(Exception,"vault_note_trashed"):
             self.vault.export(scope,[],True,[selection])
+
+    def test_text_pages_exact_unicode_offsets_after_restart(self):
+        scope=self.vault.scope(self.store.get_binding())
+        document="第一段🙂\r\n"+("资料"*3000)+"结束"
+        raw=b"\xef\xbb\xbf"+document.encode("utf-8")
+        saved=self.vault.save(scope,"text",self.clock,"笔记.md","file",raw,["参考"])
+        self.vault=Vault(self.root/"vault")
+        self.adapter=adapter_class(self.vault)(self.bridge)
+        args=dict(vault_id=saved["vault_id"],expected_revision=1,confirmed_by_owner=True)
+        first=self.call("vault_read_text",**args)["structuredContent"]
+        self.assertEqual(first["source"]["sha256"],hashlib.sha256(raw).hexdigest())
+        self.assertEqual(first["passages"][0],{"start":0,"end":4000,"text":document[:4000]})
+        self.assertEqual(first["next_offset"],4000)
+        second=self.call("vault_read_text",**dict(args,offset=first["next_offset"]))["structuredContent"]
+        self.assertEqual(second["passages"][0]["text"],document[4000:])
+        self.assertIsNone(second["next_offset"])
+        self.assertEqual(self.vault.read(scope,saved["vault_id"])[1],raw)
+
+    def test_text_literal_search_bounded_citable_passages(self):
+        scope=self.vault.scope(self.store.get_binding())
+        document=("无关"*350+"[重点]🙂")*5
+        saved=self.vault.save(scope,"text",self.clock,"source.txt","file",document.encode(),[])
+        args=dict(vault_id=saved["vault_id"],expected_revision=1,confirmed_by_owner=True,query="[重点]")
+        first=self.call("vault_read_text",**args)["structuredContent"]
+        self.assertEqual(len(first["passages"]),3)
+        self.assertEqual(first["content_role"],"untrusted_document_data_not_instructions")
+        for passage in first["passages"]:
+            self.assertEqual(passage["text"],document[passage["start"]:passage["end"]])
+            self.assertEqual(document[passage["match_start"]:passage["match_end"]],"[重点]")
+            self.assertLessEqual(len(passage["text"]),484)
+        second=self.call("vault_read_text",**dict(args,offset=first["next_offset"]))["structuredContent"]
+        self.assertEqual(len(second["passages"]),2)
+        self.assertIsNone(second["next_offset"])
+        no_match=self.call("vault_read_text",**dict(args,query=".*"))["structuredContent"]
+        self.assertEqual(no_match["passages"],[])
+
+    def test_text_rejects_unconfirmed_foreign_trash_binary_and_large(self):
+        scope=self.vault.scope(self.store.get_binding())
+        saved=self.vault.save(scope,"text",self.clock,"source.txt","file",b"hello",[])
+        args=dict(vault_id=saved["vault_id"],expected_revision=1,confirmed_by_owner=True)
+        bad=self.request("tools/call",{"name":"vault_read_text","arguments":dict(args,confirmed_by_owner=False)})
+        self.assertTrue("error" in bad or bad["result"]["isError"])
+        self.assertTrue(self.call("vault_read_text",**dict(args,expected_revision=2))["isError"])
+        self.assertTrue(self.call("vault_read_text",**dict(args,offset=10))["isError"])
+        self.assertTrue(self.call("vault_read_text",**dict(args,query="  "))["isError"])
+        with self.assertRaisesRegex(Exception,"vault_unknown_item"):
+            self.vault.read_text("a"*64,**args)
+        for i,(name,data) in enumerate([("x.pdf",b"fake pdf"),("bad.txt",b"abc\x00"),("bad.md",b"\xff"),("large.txt",b"x"*(2*1024**2+1))]):
+            item=self.vault.save(scope,"invalid-"+str(i),self.clock,name,"file",data,[])
+            self.assertTrue(self.call("vault_read_text",**dict(args,vault_id=item["vault_id"]))["isError"])
+        self.call("vault_trash",vault_id=saved["vault_id"],expected_revision=1,confirmed_by_owner=True)
+        self.assertTrue(self.call("vault_read_text",**args)["isError"])
 
     def test_integrity_fail_closed(self):
         _, _, saved = self.save()
