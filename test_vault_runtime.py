@@ -369,6 +369,53 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(self.call("vault_note_search", note_id="summary-1")["structuredContent"]["notes"], [revised])
         self.assertEqual(self.call("vault_note_save", **edit)["structuredContent"], revised)
 
+    def test_note_source_date_filters_intersect_keyword_and_single_source(self):
+        scope = self.vault.scope(self.store.get_binding())
+        def item(name, day):
+            stamp = datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()
+            return self.vault.save(scope, name, stamp, name+".md", "file", b"fixture", [])
+        early, middle, late = (item(name, day) for name, day in
+                               (("early","2027-01-01"),("middle","2027-01-15"),("late","2027-02-01")))
+        def note(note_id, title, items):
+            return self.call("vault_note_save",note_id=note_id,expected_revision=0,title=title,text="fixture topic",
+                             sources=[{"vault_id":i["vault_id"],"expected_revision":1} for i in items],
+                             confirmed_by_owner=True)["structuredContent"]
+        crossing = note("crossing","主题A",[early,late])
+        match = note("match","主题B",[middle])
+        other = note("other","不同主题",[middle])
+        self.vault=Vault(self.root/"vault")
+        self.adapter=adapter_class(self.vault)(self.bridge)
+        bounds=dict(source_from_date_utc="2027-01-15",source_to_date_utc="2027-01-15")
+        result=self.call("vault_note_search",**bounds)["structuredContent"]
+        self.assertEqual({n["note_id"] for n in result["notes"]},{"match","other"})
+        self.assertEqual(self.call("vault_note_search",query="主题B",**bounds)["structuredContent"]["notes"],[match])
+        self.assertEqual(self.call("vault_note_search",note_id="crossing",**bounds)["structuredContent"]["notes"],[])
+        self.assertEqual(self.call("vault_note_search",note_id="crossing",source_from_date_utc="2027-01-01",
+                                  source_to_date_utc="2027-01-31")["structuredContent"]["notes"],[crossing])
+        limited=self.call("vault_note_search",limit=1,**bounds)["structuredContent"]
+        self.assertTrue(limited["more"])
+        self.assertEqual(len(limited["notes"]),1)
+        self.assertEqual(self.vault.note_search(self.vault.scope({"id":"test-account","owner":"foreign"}),**bounds)["notes"],[])
+
+    def test_note_source_date_requires_valid_bounded_range_and_respects_trash(self):
+        _,_,saved=self.save()
+        note=self.call("vault_note_save",note_id="dated",expected_revision=0,title="fixture",text="sample",
+                       sources=[{"vault_id":saved["vault_id"],"expected_revision":1}],confirmed_by_owner=True)["structuredContent"]
+        day=saved["date_utc"]
+        for bounds in ({"source_from_date_utc":day}, {"source_to_date_utc":day},
+                       {"source_from_date_utc":"2027-02-30","source_to_date_utc":"2027-03-01"},
+                       {"source_from_date_utc":"2027-01-02","source_to_date_utc":"2027-01-01"},
+                       {"source_from_date_utc":"2027-01-01","source_to_date_utc":"2027-02-01"}):
+            self.assertTrue(self.call("vault_note_search",**bounds)["isError"],bounds)
+        bounds=dict(source_from_date_utc=day,source_to_date_utc=day)
+        self.call("vault_trash",vault_id=saved["vault_id"],expected_revision=1,confirmed_by_owner=True)
+        result=self.call("vault_note_search",**bounds)["structuredContent"]["notes"][0]
+        self.assertEqual(result["note_id"],note["note_id"])
+        self.assertEqual(result["sources"][0]["status"],"trashed")
+        self.call("vault_note_set_state",note_id="dated",expected_revision=1,state="trash",confirmed_by_owner=True)
+        self.assertEqual(self.call("vault_note_search",**bounds)["structuredContent"]["notes"],[])
+        self.assertEqual(self.call("vault_note_search",state="trash",**bounds)["structuredContent"]["notes"][0]["note_id"],"dated")
+
     def test_note_source_staleness_and_scope(self):
         _, _, saved = self.save()
         args = dict(note_id="summary-1", expected_revision=0,title="素材",text="摘要",
