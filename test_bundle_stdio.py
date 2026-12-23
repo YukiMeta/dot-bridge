@@ -39,7 +39,7 @@ class BundleStdioTests(unittest.TestCase):
                     d=request(1,'server/discover',{})['result']
                     self.assertIn('events',d['capabilities'])
                     names={tool['name'] for tool in request(2,'tools/list',{})['result']['tools']}
-                    self.assertEqual(len(names),24);self.assertIn('vault_return',names);self.assertIn('vault_preview',names);self.assertIn('vault_trash',names);self.assertIn('vault_restore',names);self.assertIn('vault_video_frame',names);self.assertIn('vault_export',names);self.assertIn('vault_note_save',names);self.assertIn('vault_note_search',names);self.assertIn('vault_note_set_state',names);self.assertIn('vault_read_text',names)
+                    self.assertEqual(len(names),24);self.assertEqual(len(names),out['expected_tools']);self.assertIn('vault_return',names);self.assertIn('vault_preview',names);self.assertIn('vault_trash',names);self.assertIn('vault_restore',names);self.assertIn('vault_video_frame',names);self.assertIn('vault_export',names);self.assertIn('vault_note_save',names);self.assertIn('vault_note_search',names);self.assertIn('vault_note_set_state',names);self.assertIn('vault_read_text',names)
                     r=request(3,'tools/call',{'name':'get_weixin_status','arguments':{}})['result']['structuredContent']
                     self.assertFalse(r['bound'])
                 finally:
