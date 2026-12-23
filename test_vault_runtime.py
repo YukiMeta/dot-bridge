@@ -68,7 +68,9 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 20)
+        self.assertEqual(len(tools), 22)
+        self.assertIn("vault_note_save", tools)
+        self.assertIn("vault_note_search", tools)
         self.assertIn("vault_export", tools)
         self.assertIn("vault_preview", tools)
         self.assertIn("vault_trash", tools)
@@ -345,6 +347,58 @@ class VaultTests(unittest.TestCase):
         self.vault.blob(scope, saved["date_utc"], saved["sha256"]).write_bytes(b"corrupt")
         with self.assertRaisesRegex(Exception, "vault_integrity_failed"):
             self.vault.export(scope, [item], True)
+
+    def test_note_search_restart_edit_and_revision(self):
+        _, _, saved = self.save()
+        args = dict(note_id="summary-1", expected_revision=0, title="家居采购", text="蓝色沙发候选",
+                    sources=[{"vault_id":saved["vault_id"],"expected_revision":1}], confirmed_by_owner=True)
+        note = self.call("vault_note_save", **args)["structuredContent"]
+        self.assertEqual(note["revision"], 1)
+        self.assertEqual(note["sources"][0]["sha256"], saved["sha256"])
+        self.assertTrue(note["all_source_records_current"])
+        self.assertEqual(self.call("vault_note_save", **args)["structuredContent"], note)
+        self.vault = Vault(self.root / "vault")
+        self.adapter = adapter_class(self.vault)(self.bridge)
+        self.assertEqual(self.call("vault_note_search", query="蓝色")["structuredContent"]["notes"], [note])
+        edit = dict(args, expected_revision=1, text="已排除蓝色，请保留原图")
+        revised = self.call("vault_note_save", **edit)["structuredContent"]
+        self.assertEqual(revised["revision"], 2)
+        self.assertTrue(self.call("vault_note_save", **args)["isError"])
+        self.assertEqual(self.call("vault_note_search", note_id="summary-1")["structuredContent"]["notes"], [revised])
+        self.assertEqual(self.call("vault_note_save", **edit)["structuredContent"], revised)
+
+    def test_note_source_staleness_and_scope(self):
+        _, _, saved = self.save()
+        args = dict(note_id="summary-1", expected_revision=0,title="素材",text="摘要",
+                    sources=[{"vault_id":saved["vault_id"],"expected_revision":1}], confirmed_by_owner=True)
+        self.assertFalse(self.call("vault_note_save", **args)["isError"])
+        foreign = self.vault.scope({"id":"test-account","owner":"foreign"})
+        self.assertEqual(self.vault.note_search(foreign, query="素材")["notes"], [])
+        with self.assertRaisesRegex(Exception, "vault_unknown_item"):
+            self.vault.note_save(foreign,**args)
+        self.call("vault_trash", vault_id=saved["vault_id"], expected_revision=1, confirmed_by_owner=True)
+        note = self.call("vault_note_search", note_id="summary-1")["structuredContent"]["notes"][0]
+        self.assertEqual(note["sources"][0]["status"],"trashed")
+        self.assertFalse(note["all_source_records_current"])
+        self.assertTrue(self.call("vault_note_save", **dict(args,expected_revision=1))["isError"])
+        self.call("vault_restore", vault_id=saved["vault_id"], expected_revision=2, confirmed_by_owner=True)
+        note = self.call("vault_note_search", note_id="summary-1")["structuredContent"]["notes"][0]
+        self.assertEqual(note["sources"][0]["status"],"changed")
+        fresh = self.call("vault_note_save", **dict(args,expected_revision=1,sources=[{"vault_id":saved["vault_id"],"expected_revision":3}]))
+        self.assertTrue(fresh["structuredContent"]["all_source_records_current"])
+
+    def test_notes_no_automatic_import_no_unconfirmed_or_unbounded_queries(self):
+        _, _, saved = self.save()
+        self.assertEqual(self.call("vault_note_search",query="蓝色")["structuredContent"]["notes"],[])
+        self.assertTrue(self.call("vault_note_search")["isError"])
+        args = dict(note_id="summary-1",expected_revision=0,title="标题",text="主张",
+                    sources=[{"vault_id":saved["vault_id"],"expected_revision":1}],confirmed_by_owner=False)
+        response=self.request("tools/call",{"name":"vault_note_save","arguments":args})
+        self.assertTrue("error" in response or response["result"]["isError"])
+        self.assertTrue(self.call("vault_note_save",**dict(args,confirmed_by_owner=True,sources=args["sources"]*2))["isError"])
+        self.assertTrue(self.call("vault_note_save",**dict(args,confirmed_by_owner=True,text="   "))["isError"])
+        with self.vault.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM notes").fetchone()[0],0)
 
     def test_integrity_fail_closed(self):
         _, _, saved = self.save()
