@@ -68,7 +68,8 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 22)
+        self.assertEqual(len(tools), 23)
+        self.assertIn("vault_note_set_state", tools)
         self.assertIn("vault_note_save", tools)
         self.assertIn("vault_note_search", tools)
         self.assertIn("vault_export", tools)
@@ -399,6 +400,67 @@ class VaultTests(unittest.TestCase):
         self.assertTrue(self.call("vault_note_save",**dict(args,confirmed_by_owner=True,text="   "))["isError"])
         with self.vault.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM notes").fetchone()[0],0)
+
+    def test_note_trash_restore_migration_and_stale_edit(self):
+        _, _, saved = self.save()
+        args = dict(note_id="note-1",expected_revision=0,title="素材",text="摘要",
+                    sources=[{"vault_id":saved["vault_id"],"expected_revision":1}],confirmed_by_owner=True)
+        note = self.call("vault_note_save",**args)["structuredContent"]
+        with self.vault.db() as db:
+            db.execute("ALTER TABLE notes DROP COLUMN trashed")
+        self.vault = Vault(self.root / "vault")
+        self.adapter = adapter_class(self.vault)(self.bridge)
+        self.assertEqual(self.call("vault_note_search",note_id="note-1")["structuredContent"]["notes"],[note])
+        change = dict(note_id="note-1",expected_revision=1,state="trash",confirmed_by_owner=True)
+        trash = self.call("vault_note_set_state",**change)["structuredContent"]
+        self.assertEqual(trash["state"],"trash")
+        self.assertEqual(trash["revision"],2)
+        self.assertEqual(self.call("vault_note_set_state",**change)["structuredContent"],trash)
+        self.assertEqual(self.call("vault_note_search",query="素材")["structuredContent"]["notes"],[])
+        self.assertEqual(self.call("vault_note_search",query="素材",state="trash")["structuredContent"]["notes"],[trash])
+        self.assertTrue(self.call("vault_note_save",**dict(args,expected_revision=2))["isError"])
+        foreign = self.vault.scope({"id":"test-account","owner":"different"})
+        with self.assertRaisesRegex(Exception,"vault_unknown_note"):
+            self.vault.note_set_state(foreign,**dict(change,expected_revision=2,state="active"))
+        self.vault = Vault(self.root / "vault")
+        self.adapter = adapter_class(self.vault)(self.bridge)
+        restored=self.call("vault_note_set_state",**dict(change,expected_revision=2,state="active"))["structuredContent"]
+        self.assertEqual(restored["revision"],3)
+        self.assertEqual(restored["text"],"摘要")
+        self.assertTrue(self.call("vault_note_set_state",**change)["isError"])
+        self.assertEqual(self.call("vault_search",kind="image")["structuredContent"]["items"],[saved])
+
+    def test_note_only_export_no_source_file_or_unselected_note(self):
+        import json,zipfile
+        _,_,saved=self.save()
+        args=dict(note_id="note-1",expected_revision=0,title="素材",text="摘要",
+                  sources=[{"vault_id":saved["vault_id"],"expected_revision":1}],confirmed_by_owner=True)
+        note=self.call("vault_note_save",**args)["structuredContent"]
+        self.call("vault_note_save",**dict(args,note_id="other",text="不应导出"))
+        mid=self.inbound("2","导出这条笔记",media=False)
+        work=self.call("read_weixin_message",message_id=mid)["structuredContent"]["processing"]
+        selection={"note_id":"note-1","expected_revision":1}
+        request=dict(message_id=mid,notes=[selection],confirmed_by_owner=True,
+                     processing_id=work["processing_id"],revision=work["revision"],reply_key="note-export")
+        self.assertTrue(self.call("vault_export",**dict(request,notes=[selection,selection]))["isError"])
+        self.assertTrue(self.call("vault_export",**dict(request,notes=[]))["isError"])
+        self.assertTrue(self.call("vault_export",**dict(request,notes=[dict(selection,expected_revision=2)]))["isError"])
+        foreign=self.vault.scope({"id":"test-account","owner":"different"})
+        with self.assertRaisesRegex(Exception,"vault_unknown_note"):
+            self.vault.export(foreign,[],True,[selection])
+        value=self.call("vault_export",**request)
+        self.assertFalse(value["isError"],value)
+        row=self.store.db.execute("SELECT attachment_id FROM replies WHERE message_id=?",(mid,)).fetchone()
+        with zipfile.ZipFile(io.BytesIO(self.store.read_attachment(row["attachment_id"])["data"])) as z:
+            self.assertEqual(z.namelist(),["manifest.json"])
+            manifest=json.loads(z.read("manifest.json"))
+            self.assertEqual(manifest["format"],"wechat-gpt-bridge-vault-export-v2")
+            self.assertEqual(manifest["notes"],[note])
+            self.assertEqual(manifest["items"],[])
+        scope=self.vault.scope(self.store.get_binding())
+        self.call("vault_note_set_state",note_id="note-1",expected_revision=1,state="trash",confirmed_by_owner=True)
+        with self.assertRaisesRegex(Exception,"vault_note_trashed"):
+            self.vault.export(scope,[],True,[selection])
 
     def test_integrity_fail_closed(self):
         _, _, saved = self.save()
