@@ -66,13 +66,14 @@ TOOLS = [
           {"message_id": ID, "vault_id": ID, "second": {"type": "integer", "minimum": 0, "maximum": 30},
            "processing_id": ID, "revision": {"type": "integer", "minimum": 1}, "reply_key": ID},
           ["message_id", "vault_id", "second", "processing_id", "revision", "reply_key"], False),
-    _tool("vault_export", "On explicit owner confirmation, export only the listed active archive item or note IDs and revisions as one portable ZIP containing exact selected file bytes and a manifest of selected notes, names, dates, tags and hashes. At most 10 selected records / 18 MiB file bytes. Selecting a note does not include its source files. Only reply to current owner message with active lease; no automatic export, whole archive, other recipient or path.",
+    _tool("vault_export", "On explicit owner confirmation, export only the listed active archive item or note IDs and revisions as one portable ZIP containing exact selected file bytes and a manifest of selected notes, names, dates, tags and hashes. At most 10 selected records / 18 MiB file bytes. Selecting a note does not include its source files. Optional format=obsidian adds private Markdown snapshot notes and relative links only to separately selected matching originals. No live Obsidian access or synchronization. Only reply to current owner message with active lease; no automatic export, whole archive, other recipient or path.",
           {"message_id": ID, "items": {"type": "array", "maxItems": EXPORT_COUNT,
            "items": {"type": "object", "properties": {"vault_id": ID, "expected_revision": {"type": "integer", "minimum": 1}},
                      "required": ["vault_id", "expected_revision"], "additionalProperties": False}},
            "notes": {"type": "array", "maxItems": EXPORT_COUNT,
                      "items": {"type": "object", "properties": {"note_id": ID, "expected_revision": {"type": "integer", "minimum": 1}},
                                "required": ["note_id", "expected_revision"], "additionalProperties": False}},
+           "format": {"type": "string", "enum": ["manifest", "obsidian"]},
            "confirmed_by_owner": {"type": "boolean", "const": True}, "processing_id": ID,
            "revision": {"type": "integer", "minimum": 1}, "reply_key": ID},
           ["message_id", "confirmed_by_owner", "processing_id", "revision", "reply_key"], False),
@@ -112,6 +113,38 @@ def _hash(data: bytes) -> str:
 
 def _norm(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold()
+
+
+def _literal_markdown(text):
+    """Fence untrusted note text so links, embeds and HTML remain literal."""
+    # A fence longer than every backtick run cannot be closed by the text.
+    fence = "`" * max(3, 1 + max((len(m) for m in re.findall(r"`+", text)), default=0))
+    return fence + "text\n" + text + "\n" + fence + "\n"
+
+
+def _obsidian_note(note, selected):
+    # Only fixed format metadata and generated archive paths become markup.
+    # Note title/body may contain arbitrary Markdown/HTML: render as literal data.
+    out = ["# Owner-confirmed memory snapshot",
+           f"Revision: {note['revision']}  ",
+           f"Updated (UTC): {note['updated_at_utc']}",
+           "Owner-confirmed wording; not verified fact. Source status is at export time.",
+           "## Title", _literal_markdown(note["title"]),
+           "## Note", _literal_markdown(note["text"]), "## Sources"]
+    for n, source in enumerate(note["sources"], 1):
+        out += [f"### Source {n}", f"Status: {source['status']}",
+                f"Recorded revision: {source['revision']}",
+                f"Original SHA-256: `{source['sha256']}`"]
+        item = selected.get(source["vault_id"])
+        if (item and source["status"] == "current"
+                and item["revision"] == source["revision"]
+                and item["sha256"] == source["sha256"]):
+            out.append(f"[Open selected original](../{item['entry']})")
+        else:
+            out.append("Original not included at the recorded revision.")
+        for passage in source.get("passages", []):
+            out.append(f"- Characters {passage['start']}–{passage['end']}; passage SHA-256: `{passage['quote_sha256']}`")
+    return "\n\n".join(out) + "\n"
 
 
 def _error(code):
@@ -377,9 +410,11 @@ class Vault:
                        (target, scope, item_id, expected_revision))
             return self.metadata(db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item_id)).fetchone())
 
-    def export(self, scope, items, confirmed_by_owner, notes=()):
+    def export(self, scope, items, confirmed_by_owner, notes=(), format='manifest'):
         if confirmed_by_owner is not True:
             raise _error("vault_owner_confirmation_required")
+        if format not in ("manifest", "obsidian"):
+            raise _error("vault_export_format_invalid")
         if (not 1 <= len(items)+len(notes) <= EXPORT_COUNT or len({i["vault_id"] for i in items}) != len(items)
                 or len({n["note_id"] for n in notes}) != len(notes)):
             raise _error("vault_export_selection_invalid")
@@ -420,6 +455,10 @@ class Vault:
                     suffix = Path(meta["name"]).suffix.lower()
                     if not re.fullmatch(r"\.[a-z0-9]{1,8}", suffix):
                         suffix = ".bin"
+                    # Obsidian indexes Markdown as notes; do not auto-render arbitrary
+                    # original Markdown/HTML/SVG as part of the exported memory vault.
+                    if format == "obsidian" and suffix not in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".csv", ".json", ".mp4", ".mov", ".mp3", ".wav"):
+                        suffix = ".bin"
                     entry = f"files/{n:02d}{suffix}"
                     archive.writestr(zipfile.ZipInfo(entry), data)
                     meta["entry"] = entry
@@ -427,6 +466,21 @@ class Vault:
                 document = {"format": "wechat-gpt-bridge-vault-export-v1", "items": manifest}
                 if notes:
                     document.update(format="wechat-gpt-bridge-vault-export-v2", notes=note_manifest)
+                if format == "obsidian":
+                    selected = {item["vault_id"]: item for item in manifest}
+                    links = ["# WeChat GPT Bridge memory snapshot",
+                             "Only explicitly selected active notes and files are included.",
+                             "This is a private export, not live sync. Edits are not imported automatically.",
+                             "## Notes"]
+                    for n, note in enumerate(note_manifest, 1):
+                        entry = f"notes/{n:02d}.md"
+                        archive.writestr(zipfile.ZipInfo(entry), _obsidian_note(note, selected).encode("utf-8"))
+                        note["entry"] = entry
+                        links.append(f"- [Note {n}]({entry})")
+                    links.append("## Selected originals")
+                    links.extend(f"- [Original {n}]({item['entry']})" for n, item in enumerate(manifest, 1))
+                    archive.writestr(zipfile.ZipInfo("INDEX.md"), ("\n\n".join(links) + "\n").encode("utf-8"))
+                    document.update(format="wechat-gpt-bridge-obsidian-snapshot-v1", notes=note_manifest)
                 archive.writestr(zipfile.ZipInfo("manifest.json"), json.dumps(
                     document,
                     ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8"))
@@ -646,8 +700,8 @@ def adapter_class(vault):
                         if (not work or work["state"] != "active" or work["processing_id"] != args["processing_id"]
                                 or work["revision"] != args["revision"]):
                             raise BridgeError("vault_active_lease_required")
-                        payload = vault.export(scope, args.get("items", []), args["confirmed_by_owner"], args.get("notes", []))
-                        staged = store.stage_import(payload, "file", "vault-export.zip")
+                        payload = vault.export(scope, args.get("items", []), args["confirmed_by_owner"], args.get("notes", []), args.get("format", "manifest"))
+                        staged = store.stage_import(payload, "file", "obsidian-snapshot.zip" if args.get("format") == "obsidian" else "vault-export.zip")
                         return self.bridge._call({"name": "reply_weixin_attachment", "arguments": {
                             "message_id": mid, "attachment_id": staged["attachment_id"],
                             "processing_id": args["processing_id"], "revision": args["revision"],

@@ -463,6 +463,66 @@ class VaultTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"vault_note_trashed"):
             self.vault.export(scope,[],True,[selection])
 
+    def test_obsidian_snapshot_owner_selected_sources_and_literal_note(self):
+        import json, zipfile
+        scope = self.vault.scope(self.store.get_binding())
+        raw = "已核验🙂".encode()
+        item = self.vault.save(scope, "text", self.clock, "source.md", "file", raw, [])
+        note = dict(note_id="memory-1", expected_revision=0, title="不执行 [[外部]]",
+                    text="记忆：\n```\n![](https://example.invalid/pixel)\n<script>fixture</script>",
+                    sources=[{"vault_id":item["vault_id"],"expected_revision":1,
+                              "passages":[{"start":0,"end":4,"quote":"已核验🙂"}]}],
+                    confirmed_by_owner=True)
+        saved=self.call("vault_note_save",**note)["structuredContent"]
+        self.call("vault_note_save",**dict(note,note_id="other",text="NOT SELECTED"))
+        self.vault=Vault(self.root/"vault")
+        self.adapter=adapter_class(self.vault)(self.bridge)
+        mid=self.inbound("export", "selected memory snapshot", media=False)
+        work=self.call("read_weixin_message",message_id=mid)["structuredContent"]["processing"]
+        resp=self.call("vault_export",message_id=mid,
+                       items=[{"vault_id":item["vault_id"],"expected_revision":1}],
+                       notes=[{"note_id":"memory-1","expected_revision":1}],
+                       format="obsidian",confirmed_by_owner=True,
+                       processing_id=work["processing_id"],revision=work["revision"],reply_key="obsidian")
+        self.assertFalse(resp["isError"],resp)
+        row=self.store.db.execute("SELECT attachment_id FROM replies WHERE message_id=?",(mid,)).fetchone()
+        attachment=self.store.read_attachment(row["attachment_id"])
+        self.assertEqual(attachment["name"],"obsidian-snapshot.zip")
+        with zipfile.ZipFile(io.BytesIO(attachment["data"])) as z:
+            self.assertEqual(set(z.namelist()),{"manifest.json","INDEX.md","notes/01.md","files/01.bin"})
+            manifest=json.loads(z.read("manifest.json"))
+            self.assertEqual(manifest["format"],"wechat-gpt-bridge-obsidian-snapshot-v1")
+            self.assertEqual(manifest["notes"],[dict(saved,entry="notes/01.md")])
+            self.assertEqual(z.read("files/01.bin"),raw)
+            self.assertIn("[Note 1](notes/01.md)",z.read("INDEX.md").decode())
+            md=z.read("notes/01.md").decode()
+            self.assertIn("[Open selected original](../files/01.bin)",md)
+            self.assertIn("````text\n"+note["text"]+"\n````",md)
+            self.assertIn(hashlib.sha256(raw).hexdigest(),md)
+            self.assertNotIn("NOT SELECTED",md)
+        self.assertEqual(self.vault.read(scope,item["vault_id"])[1],raw)
+
+    def test_obsidian_snapshot_never_links_unselected_or_changed_original(self):
+        import zipfile
+        _,_,item=self.save()
+        scope=self.vault.scope(self.store.get_binding())
+        self.call("vault_note_save",note_id="note",expected_revision=0,title="标题",text="正文",
+                  sources=[{"vault_id":item["vault_id"],"expected_revision":1}],confirmed_by_owner=True)
+        note=[{"note_id":"note","expected_revision":1}]
+        with zipfile.ZipFile(io.BytesIO(self.vault.export(scope,[],True,note,"obsidian"))) as z:
+            self.assertNotIn("files/01.png",z.namelist())
+            self.assertIn("Original not included",z.read("notes/01.md").decode())
+        self.call("vault_trash",vault_id=item["vault_id"],expected_revision=1,confirmed_by_owner=True)
+        self.call("vault_restore",vault_id=item["vault_id"],expected_revision=2,confirmed_by_owner=True)
+        with zipfile.ZipFile(io.BytesIO(self.vault.export(scope,[{"vault_id":item["vault_id"],"expected_revision":3}],True,note,"obsidian"))) as z:
+            md=z.read("notes/01.md").decode()
+            self.assertIn("Status: changed",md)
+            self.assertNotIn("Open selected original",md)
+        with self.assertRaisesRegex(Exception,"vault_owner_confirmation_required"):
+            self.vault.export(scope,[],False,note,"obsidian")
+        with self.assertRaisesRegex(Exception,"vault_export_format_invalid"):
+            self.vault.export(scope,[],True,note,"unknown")
+
     def test_text_pages_exact_unicode_offsets_after_restart(self):
         scope=self.vault.scope(self.store.get_binding())
         document="第一段🙂\r\n"+("资料"*3000)+"结束"
