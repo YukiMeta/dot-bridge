@@ -1,4 +1,6 @@
 """Real pinned Store + SDK tests, no network, credentials, or phone claim."""
+import base64
+from datetime import datetime, timezone
 import hashlib
 import io
 import os
@@ -66,7 +68,8 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(len(tools), 16)
+        self.assertIn("vault_preview", tools)
         self.assertIn("read_weixin_message", tools)
         self.assertIn("vault_search", tools)
         self.assertIn("events", self.request("server/discover")["result"]["capabilities"])
@@ -117,6 +120,61 @@ class VaultTests(unittest.TestCase):
         self.assertTrue(self.call("vault_search", from_date="2026-02-31")["isError"])
         bad = self.request("tools/call", {"name":"vault_search", "arguments":{"path":"/etc/passwd"}})
         self.assertTrue("error" in bad or bad.get("result",{}).get("isError"))
+
+    def test_local_date_crosses_utc_midnight(self):
+        self.clock = datetime(2026,12,22,17,30,tzinfo=timezone.utc).timestamp()
+        _, _, saved = self.save()
+        hg = self.call("vault_search", from_date="2026-12-23", to_date="2026-12-23", time_zone="Asia/Hong_Kong")["structuredContent"]
+        self.assertEqual(hg["items"][0]["vault_id"], saved["vault_id"])
+        self.assertEqual(hg["items"][0]["date_local"], "2026-12-23")
+        self.assertEqual(hg["items"][0]["date_utc"], "2026-12-22")
+        self.assertEqual(self.call("vault_search", from_date="2026-12-23", to_date="2026-12-23")["structuredContent"]["items"], [])
+        self.assertTrue(self.call("vault_search", kind="image", time_zone="Invalid/Zone")["isError"])
+
+    def test_dst_search_uses_local_midnight_boundaries(self):
+        # New York spring DST day lasts 23 hours: midnight EST to midnight EDT.
+        self.clock = datetime(2026,3,9,3,59,tzinfo=timezone.utc).timestamp()
+        _, _, saved = self.save()
+        self.clock += 60
+        mid, aid = self.inbound("2")
+        self.call("vault_save", message_id=mid, attachment_id=aid)
+        result = self.call("vault_search", from_date="2026-03-08", to_date="2026-03-08", time_zone="America/New_York")["structuredContent"]
+        self.assertEqual([item["vault_id"] for item in result["items"]], [saved["vault_id"]])
+
+    def test_legacy_date_migration_preserves_unknown_timestamp(self):
+        self.clock = datetime(2026,12,22,17,30,tzinfo=timezone.utc).timestamp()
+        _, _, saved = self.save()
+        with self.vault.db() as db:
+            db.execute("ALTER TABLE items DROP COLUMN created_at")
+        self.vault = Vault(self.root / "vault")
+        self.adapter = adapter_class(self.vault)(self.bridge)
+        local_result = self.call("vault_search", from_date="2026-12-23", to_date="2026-12-23", time_zone="Asia/Hong_Kong")["structuredContent"]
+        self.assertEqual(local_result["items"][0]["vault_id"], saved["vault_id"])
+        self.assertEqual(local_result["items"][0]["date_precision"], "day")
+        self.assertNotIn("date_local", local_result["items"][0])
+        self.assertNotIn("created_at_utc", local_result["items"][0])
+        scope = self.vault.scope(self.store.get_binding())
+        self.assertEqual(self.vault.read(scope, saved["vault_id"])[1], self.picture)
+
+    def test_preview_is_bounded_read_only_and_owner_scoped(self):
+        _, _, saved = self.save()
+        result = self.call("vault_preview", vault_id=saved["vault_id"])
+        self.assertFalse(result["isError"], result)
+        images = [item for item in result["content"] if item["type"] == "image"]
+        self.assertEqual(len(images), 1)
+        data = base64.b64decode(images[0]["data"])
+        self.assertLessEqual(len(data), 1024**2)
+        with Image.open(io.BytesIO(data)) as image:
+            self.assertEqual(image.format, "JPEG")
+            self.assertLessEqual(max(image.size), 1600)
+        scope = self.vault.scope(self.store.get_binding())
+        self.assertEqual(self.vault.read(scope, saved["vault_id"])[1], self.picture)
+        with self.assertRaises(Exception): self.vault.preview("a"*64, saved["vault_id"])
+        self.assertTrue(self.call("vault_preview", vault_id="nonexistent")["isError"])
+        file = self.vault.save(scope, "file-fixture", self.clock, "x.txt", "file", b"hello", [])
+        self.assertTrue(self.call("vault_preview", vault_id=file["vault_id"])["isError"])
+        corrupt = self.vault.save(scope, "bad-fixture", self.clock, "x.png", "image", b"not an image", [])
+        self.assertTrue(self.call("vault_preview", vault_id=corrupt["vault_id"])["isError"])
 
     def test_integrity_fail_closed(self):
         _, _, saved = self.save()
