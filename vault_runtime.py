@@ -6,8 +6,9 @@ Run against the pinned upstream environment on a separate test host first.
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import threading
 import unicodedata
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_BYTES = 20 * 1024**2
 DEFAULT_QUOTA = 1024**3
@@ -39,9 +41,11 @@ TOOLS = [
     _tool("vault_save", "Archive one explicitly requested attachment from this owner's inbound message. Never archive by default. Tags are user-approved descriptors; do not store secrets.",
           {"message_id": ID, "attachment_id": ID, "tags": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 80}}},
           ["message_id", "attachment_id"], False),
-    _tool("vault_search", "Search only explicitly archived owner files. Dates are UTC, inclusive. Use short keywords or tags; when ambiguous show candidates, do not guess.",
+    _tool("vault_search", "Search only explicitly archived owner files. Dates are inclusive in the explicit time_zone (IANA, defaults to UTC). For older records with an uncertain day, confirm candidates. Use short keywords or tags; when ambiguous show candidates, do not guess.",
           {"query": {"type": "string", "maxLength": 240}, "from_date": DAY, "to_date": DAY,
-           "kind": KINDS, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, [], True),
+           "kind": KINDS, "time_zone": {"type": "string", "maxLength": 64}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, [], True),
+    _tool("vault_preview", "Read a bounded image preview of one owner-selected archived candidate, only when relevant to the owner request. Preview goes to this personal Dot, not WeChat; never use it to scan the entire archive.",
+          {"vault_id": ID}, ["vault_id"], True),
     _tool("vault_return", "Return one previously selected archive item as a file to the current owner's inbound message. Exact archived bytes; no automatic resend. Requires the current processing lease.",
           {"message_id": ID, "vault_id": ID, "processing_id": ID, "revision": {"type": "integer", "minimum": 1}, "reply_key": ID},
           ["message_id", "vault_id", "processing_id", "revision", "reply_key"], False),
@@ -90,6 +94,8 @@ class Vault:
                 day TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
                 digest TEXT NOT NULL, size INTEGER NOT NULL, tags TEXT NOT NULL,
                 search_text TEXT NOT NULL, PRIMARY KEY(owner_scope,id))""")
+            if "created_at" not in {c[1] for c in db.execute("PRAGMA table_info(items)")}:
+                db.execute("ALTER TABLE items ADD COLUMN created_at REAL")
             db.execute("CREATE INDEX IF NOT EXISTS item_dates ON items(owner_scope,day,kind)")
 
     @contextmanager
@@ -162,35 +168,69 @@ class Vault:
                     finally: os.close(parent)
                 finally:
                     if os.path.exists(tmp): os.unlink(tmp)
-            db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO items (owner_scope,id,source_id,day,name,kind,digest,size,tags,search_text,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (scope, item_id, source_id, day, name, kind, digest, len(data),
-                        json.dumps(tags, ensure_ascii=False), _norm(" ".join([name, *tags]))))
+                        json.dumps(tags, ensure_ascii=False), _norm(" ".join([name, *tags])), created_at))
             return self.metadata(db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item_id)).fetchone())
 
     @staticmethod
-    def metadata(row):
-        return {"vault_id": row["id"], "date_utc": row["day"], "name": row["name"],
-                "kind": row["kind"], "sha256": row["digest"], "bytes": row["size"], "tags": json.loads(row["tags"])}
+    def metadata(row, zone=None):
+        stamp = row["created_at"]
+        value = {"vault_id": row["id"], "date_utc": row["day"], "name": row["name"],
+                 "kind": row["kind"], "sha256": row["digest"], "bytes": row["size"], "tags": json.loads(row["tags"]),
+                 "date_precision": "day" if stamp is None else "timestamp"}
+        if stamp is not None:
+            instant = datetime.fromtimestamp(stamp, timezone.utc)
+            value["created_at_utc"] = instant.isoformat()
+            if zone is not None:
+                value["date_local"] = instant.astimezone(zone).date().isoformat()
+        return value
 
-    def search(self, scope, query="", from_date=None, to_date=None, kind=None, limit=10):
+    def search(self, scope, query="", from_date=None, to_date=None, kind=None, limit=10, time_zone="UTC"):
         try:
-            if from_date: date.fromisoformat(from_date)
-            if to_date: date.fromisoformat(to_date)
-            if from_date and to_date and from_date > to_date: raise ValueError()
-        except ValueError:
+            zone = ZoneInfo(time_zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise _error("vault_invalid_time_zone") from None
+        try:
+            start_day = date.fromisoformat(from_date) if from_date else None
+            end_day = date.fromisoformat(to_date) if to_date else None
+            if start_day and end_day and start_day > end_day: raise ValueError()
+            def midnight(day):
+                return datetime.combine(day, datetime.min.time(), zone).astimezone(timezone.utc)
+            start = midnight(start_day) if start_day else None
+            end = midnight(end_day + timedelta(days=1)) if end_day else None
+        except (ValueError, OverflowError):
             raise _error("vault_invalid_dates") from None
         terms = _norm(query).split()
         if not (terms or from_date or to_date or kind):
             raise _error("vault_query_required")
         filters, args = ["owner_scope=?"], [scope]
-        for label, operator, value in (("day", ">=", from_date), ("day", "<=", to_date), ("kind", "=", kind)):
-            if value:
-                filters.append(f"{label}{operator}?"); args.append(value)
+        # Legacy rows recorded only the UTC day. Return all possible overlaps,
+        # explicitly marked as day precision rather than inventing a timestamp.
+        if start is not None:
+            filters.append("(created_at>=? OR (created_at IS NULL AND day>=?))")
+            args.extend((start.timestamp(), start.date().isoformat()))
+        if end is not None:
+            filters.append("(created_at<? OR (created_at IS NULL AND day<=?))")
+            args.extend((end.timestamp(), (end-timedelta(microseconds=1)).date().isoformat()))
+        if kind:
+            filters.append("kind=?"); args.append(kind)
         for word in terms:
             filters.append("instr(search_text,?)>0"); args.append(word)
         with self.db() as db:
-            rows = db.execute("SELECT * FROM items WHERE " + " AND ".join(filters) + " ORDER BY day DESC,id LIMIT ?", (*args, limit+1)).fetchall()
-        return {"items": [self.metadata(row) for row in rows[:limit]], "more": len(rows)>limit}
+            rows = db.execute("SELECT * FROM items WHERE " + " AND ".join(filters) + " ORDER BY day DESC,created_at DESC,id LIMIT ?", (*args, limit+1)).fetchall()
+        return {"items": [self.metadata(row, zone if time_zone != "UTC" else None) for row in rows[:limit]],
+                "more": len(rows)>limit, "time_zone": time_zone}
+
+    def preview(self, scope, item_id):
+        from wechat_dot_bridge.media import image_preview
+        meta, data = self.read(scope, item_id)
+        if meta["kind"] != "image":
+            raise _error("vault_preview_requires_image")
+        preview = image_preview(data)
+        if len(preview) > 1024**2:
+            raise _error("vault_preview_too_large")
+        return meta, {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(preview).decode()}
 
     def read(self, scope, item_id):
         with self.db() as db:
@@ -231,6 +271,7 @@ def adapter_class(vault):
 
         def _vault_call(self, name, args):
             store = self.bridge.store
+            preview_content = []
             try:
                 with store.lock:
                     binding = store._binding()
@@ -245,6 +286,9 @@ def adapter_class(vault):
                         result = vault.save(scope, aid, msg["created_at"], value["name"], value["kind"], value["data"], args.get("tags", []))
                     elif name == "vault_search":
                         result = vault.search(scope, **args)
+                    elif name == "vault_preview":
+                        result, preview = vault.preview(scope, args["vault_id"])
+                        preview_content.append(preview)
                     elif name == "vault_status":
                         result = vault.status(scope)
                     else:
@@ -263,7 +307,7 @@ def adapter_class(vault):
                 result, error = {"error": self.bridge._safe_reason(exc.code)}, True
             except (OSError, sqlite3.Error, ValueError, UnicodeError):
                 result, error = {"error": "vault_operation_failed"}, True
-            return {"structuredContent": result, "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "isError": error}
+            return {"structuredContent": result, "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}, *preview_content], "isError": error}
 
     return VaultAdapter
 
