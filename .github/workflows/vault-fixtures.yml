@@ -42,7 +42,7 @@ jobs:
           import unittest, test_install_bundle
           assert test_install_bundle.SOURCE
           result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(test_install_bundle))
-          assert result.wasSuccessful() and result.testsRun >= 7 and not result.skipped
+          assert result.wasSuccessful() and result.testsRun >= 11 and not result.skipped
           PY
 
           BUNDLE_STDIO_TEST=1 MACOS_UPSTREAM_SOURCE="$RUNNER_TEMP/upstream-runtime" "$RUNNER_TEMP/upstream-runtime/.venv/bin/python" -B -m unittest -v test_bundle_stdio.py
