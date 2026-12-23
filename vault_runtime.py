@@ -34,7 +34,7 @@ def _tool(name, description, properties, required, readonly):
             "inputSchema": {"type": "object", "properties": properties,
                             "required": required, "additionalProperties": False},
             "annotations": {"readOnlyHint": readonly, "destructiveHint": name == "vault_trash",
-                            "idempotentHint": True, "openWorldHint": name == "vault_return"}}
+                            "idempotentHint": True, "openWorldHint": name in ("vault_return", "vault_video_frame")}}
 
 
 TOOLS = [
@@ -55,6 +55,10 @@ TOOLS = [
     _tool("vault_restore", "Restore one selected trashed archive item only on the owner's explicit request, using its current revision. Confirm the original file is intact before restoring.",
           {"vault_id": ID, "expected_revision": {"type": "integer", "minimum": 1}, "confirmed_by_owner": {"type": "boolean", "const": True}},
           ["vault_id", "expected_revision", "confirmed_by_owner"], False),
+    _tool("vault_video_frame", "On explicit owner request, extract a JPEG frame from one active archived streamable MP4/MOV video at an integer second 0-30, locally without a model API. Reply ONLY to the owner's current message as a derived file; original untouched. Requires active lease; query send status rather than resending after uncertain completion.",
+          {"message_id": ID, "vault_id": ID, "second": {"type": "integer", "minimum": 0, "maximum": 30},
+           "processing_id": ID, "revision": {"type": "integer", "minimum": 1}, "reply_key": ID},
+          ["message_id", "vault_id", "second", "processing_id", "revision", "reply_key"], False),
     _tool("vault_status", "Read active/trash counts and bytes of this owner's archive, not paths or content. Both count toward quota.", {}, [], True),
 ]
 
@@ -292,6 +296,7 @@ def adapter_class(vault):
     from wechat_dot_bridge.sdk_adapter import SDKAdapter
     from wechat_dot_bridge.errors import BridgeError
     schemas = {t["name"]: t["inputSchema"] for t in TOOLS}
+    media_lock = threading.Lock()
 
     class VaultAdapter(SDKAdapter):
         async def _list_tools(self, ctx, params):
@@ -308,10 +313,52 @@ def adapter_class(vault):
             value = await anyio.to_thread.run_sync(self._vault_call, params.name, args)
             return types.CallToolResult.model_validate(value)
 
+        def _video_frame(self, args):
+            from vault_media import extract_frame
+            store = self.bridge.store
+            mid = args["message_id"]
+            def checked_scope():
+                binding = store._binding()
+                if not binding["enabled"] or binding["status"] != "ready":
+                    raise BridgeError("account_disabled")
+                work = store.work_status(mid)
+                if (not work or work["state"] != "active" or work["processing_id"] != args["processing_id"]
+                        or work["revision"] != args["revision"]):
+                    raise BridgeError("vault_active_lease_required")
+                return vault.scope(binding)
+            if not media_lock.acquire(blocking=False):
+                raise BridgeError("vault_media_busy")
+            try:
+                with store.lock:
+                    scope = checked_scope()
+                    meta, data = vault.read(scope, args["vault_id"])
+                    if meta["kind"] != "video":
+                        raise BridgeError("vault_video_required")
+                # Keep the bridge available for inbound messages during local processing.
+                try:
+                    frame = extract_frame(data, args["second"])
+                except ValueError as error:
+                    raise BridgeError(str(error)) from None
+                with store.lock:
+                    if checked_scope() != scope:
+                        raise BridgeError("vault_binding_changed")
+                    current, _ = vault.read(scope, args["vault_id"])
+                    if current["revision"] != meta["revision"] or current["sha256"] != meta["sha256"]:
+                        raise BridgeError("vault_item_changed")
+                    staged = store.stage_import(frame, "file", f"derived-frame-{args['second']:02d}s.jpg")
+                    return self.bridge._call({"name": "reply_weixin_attachment", "arguments": {
+                        "message_id": mid, "attachment_id": staged["attachment_id"],
+                        "processing_id": args["processing_id"], "revision": args["revision"],
+                        "reply_key": args["reply_key"], "final": True}})
+            finally:
+                media_lock.release()
+
         def _vault_call(self, name, args):
             store = self.bridge.store
             preview_content = []
             try:
+                if name == "vault_video_frame":
+                    return self._video_frame(args)
                 with store.lock:
                     binding = store._binding()
                     scope = vault.scope(binding)

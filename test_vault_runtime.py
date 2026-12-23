@@ -68,10 +68,11 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 18)
+        self.assertEqual(len(tools), 19)
         self.assertIn("vault_preview", tools)
         self.assertIn("vault_trash", tools)
         self.assertIn("vault_restore", tools)
+        self.assertIn("vault_video_frame", tools)
         self.assertIn("read_weixin_message", tools)
         self.assertIn("vault_search", tools)
         self.assertIn("events", self.request("server/discover")["result"]["capabilities"])
@@ -239,6 +240,53 @@ class VaultTests(unittest.TestCase):
         self.vault = Vault(self.root / "vault")
         self.adapter = adapter_class(self.vault)(self.bridge)
         self.assertEqual(self.call("vault_search", kind="image")["structuredContent"]["items"], [saved])
+
+    def test_local_ffmpeg_frame_enters_real_reply_queue_and_preserves_source(self):
+        import subprocess
+        from vault_media import ffmpeg_binary
+        video = subprocess.run([str(ffmpeg_binary()), "-hide_banner", "-loglevel", "error",
+             "-f", "lavfi", "-i", "color=c=blue:s=80x60:d=2", "-c:v", "libx264",
+             "-threads", "1", "-pix_fmt", "yuv420p", "-movflags", "frag_keyframe+empty_moov",
+             "-f", "mp4", "pipe:1"], capture_output=True, check=True, timeout=10).stdout
+        scope = self.vault.scope(self.store.get_binding())
+        saved = self.vault.save(scope, "synthetic-video", self.clock, "clip.mp4", "video", video, ["blue"])
+        mid = self.inbound("2", "first frame", media=False)
+        work = self.call("read_weixin_message", message_id=mid)["structuredContent"]["processing"]
+        args = dict(message_id=mid, vault_id=saved["vault_id"], second=1, processing_id=work["processing_id"], revision=work["revision"], reply_key="derived-frame")
+        self.assertTrue(self.call("vault_video_frame", **{**args,"revision":work["revision"]+1})["isError"])
+        reply = self.call("vault_video_frame", **args)
+        self.assertFalse(reply["isError"], reply)
+        self.assertEqual(reply["structuredContent"]["status"], "queued")
+        row = self.store.db.execute("SELECT attachment_id FROM replies WHERE message_id=?", (mid,)).fetchone()
+        derived = self.store.read_attachment(row["attachment_id"])
+        self.assertEqual(derived["kind"], "file")
+        self.assertEqual(derived["name"], "derived-frame-01s.jpg")
+        with Image.open(io.BytesIO(derived["data"])) as image:
+            self.assertEqual(image.format, "JPEG")
+            self.assertLessEqual(max(image.size), 960)
+            r,g,b = image.getpixel((10,10))
+            self.assertGreater(b, 200)
+            self.assertLess(r, 30)
+        self.assertEqual(self.vault.read(scope, saved["vault_id"])[1], video)
+        self.assertTrue(self.call("vault_video_frame", **args)["isError"])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM replies WHERE message_id=?", (mid,)).fetchone()[0], 1)
+
+    def test_media_rejects_arbitrary_formats_invalid_times_and_trashed(self):
+        from vault_media import extract_frame
+        for invalid in (-1, 31, 1.5, True):
+            with self.assertRaises(ValueError): extract_frame(b"anything", invalid)
+        with self.assertRaises(ValueError): extract_frame(b"#EXTM3U\nhttps://example.invalid/stream", 1)
+        with self.assertRaises(ValueError): extract_frame(b"\x00\x00\x00\x14ftypbroken_media", 1)
+        _, _, saved = self.save()
+        mid = self.inbound("2", "frame", media=False)
+        work = self.call("read_weixin_message", message_id=mid)["structuredContent"]["processing"]
+        args = dict(message_id=mid, vault_id=saved["vault_id"], second=1, processing_id=work["processing_id"], revision=work["revision"], reply_key="derived")
+        self.assertTrue(self.call("vault_video_frame", **args)["isError"])
+        scope = self.vault.scope(self.store.get_binding())
+        video = self.vault.save(scope, "trash-video", self.clock, "x.mp4", "video", b"fake-video", [])
+        self.call("vault_trash", vault_id=video["vault_id"], expected_revision=1, confirmed_by_owner=True)
+        self.assertTrue(self.call("vault_video_frame", **{**args,"vault_id":video["vault_id"]})["isError"])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM replies WHERE message_id=?", (mid,)).fetchone()[0], 0)
 
     def test_integrity_fail_closed(self):
         _, _, saved = self.save()

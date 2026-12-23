@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'vault_runtime.py'
+      - 'vault_media.py'
       - 'test_vault_runtime.py'
       - 'install_bundle.py'
       - 'test_install_bundle.py'
@@ -34,7 +35,7 @@ jobs:
           import unittest, test_vault_runtime
           assert test_vault_runtime.HAS_UPSTREAM, 'Pinned runtime unavailable; must not skip testing'
           result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(test_vault_runtime))
-          assert result.wasSuccessful() and result.testsRun >= 8 and not result.skipped
+          assert result.wasSuccessful() and result.testsRun >= 18 and not result.skipped
           PY
 
           MACOS_UPSTREAM_SOURCE="$RUNNER_TEMP/upstream-runtime" "$RUNNER_TEMP/upstream-runtime/.venv/bin/python" -B - <<'PY'
