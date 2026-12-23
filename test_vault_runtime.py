@@ -515,6 +515,71 @@ class VaultTests(unittest.TestCase):
         self.call("vault_trash",vault_id=saved["vault_id"],expected_revision=1,confirmed_by_owner=True)
         self.assertTrue(self.call("vault_read_text",**args)["isError"])
 
+    def test_note_exact_passages_across_two_sources_persist_and_reopen(self):
+        scope=self.vault.scope(self.store.get_binding())
+        sources=[]
+        expected=[]
+        for i,quote in enumerate(("产量提升🙂","产量没有提升")):
+            document="标题\r\n"+quote+"。"
+            data=b"\xef\xbb\xbf"+document.encode()
+            item=self.vault.save(scope,str(i),self.clock,f"source{i}.txt","file",data,[])
+            start=document.index(quote)
+            sources.append({"vault_id":item["vault_id"],"expected_revision":1,
+                            "passages":[{"start":start,"end":start+len(quote),"quote":quote}]})
+            expected.append((item, start,quote))
+        args=dict(note_id="comparison",expected_revision=0,title="对比",text="两个来源观点不同",
+                  sources=sources,confirmed_by_owner=True)
+        note=self.call("vault_note_save",**args)["structuredContent"]
+        self.assertEqual(note,self.call("vault_note_save",**args)["structuredContent"])
+        self.vault=Vault(self.root/"vault")
+        self.adapter=adapter_class(self.vault)(self.bridge)
+        restored=self.call("vault_note_search",note_id="comparison")["structuredContent"]["notes"][0]
+        self.assertEqual(note,restored)
+        for ref,(item,start,quote) in zip(restored["sources"],expected):
+            self.assertEqual(ref["sha256"],item["sha256"])
+            self.assertEqual(ref["passages"],[{"start":start,"end":start+len(quote),
+                                                    "quote_sha256":hashlib.sha256(quote.encode()).hexdigest()}])
+            returned=self.call("vault_read_text",vault_id=ref["vault_id"],expected_revision=1,
+                               offset=start,confirmed_by_owner=True)["structuredContent"]
+            self.assertEqual(returned["passages"][0]["text"][:len(quote)],quote)
+            self.assertNotIn(quote,str(ref))
+        self.call("vault_trash",vault_id=expected[1][0]["vault_id"],expected_revision=1,confirmed_by_owner=True)
+        self.assertEqual(self.call("vault_note_search",note_id="comparison")["structuredContent"]["notes"][0]
+                         ["sources"][1]["status"],"trashed")
+
+    def test_note_passage_mismatch_bad_ranges_overlap_no_partial_save(self):
+        scope=self.vault.scope(self.store.get_binding())
+        item=self.vault.save(scope,"doc",self.clock,"x.md","file",b"ABC def GHI",[])
+        ref={"vault_id":item["vault_id"],"expected_revision":1}
+        args=dict(note_id="citation",expected_revision=0,title="Source",text="Summary",confirmed_by_owner=True)
+        valid={"start":0,"end":3,"quote":"ABC"}
+        for passages in ([dict(valid,quote="ABD")],[dict(valid,end=20)],
+                         [dict(valid,start=3,end=3)], [valid,valid],
+                         [valid,{"start":2,"end":5,"quote":"C d"}],
+                         [{"start":3,"end":4,"quote":" "}]):
+            self.assertTrue(self.call("vault_note_save",**args,sources=[dict(ref,passages=passages)])["isError"])
+        self.assertEqual(self.call("vault_note_search",note_id="citation")["structuredContent"]["notes"],[])
+        ok=self.call("vault_note_save",**args,sources=[dict(ref,passages=[valid])])
+        self.assertFalse(ok["isError"])
+        stale=dict(args,expected_revision=1,text="Changed")
+        self.assertTrue(self.call("vault_note_save",**stale,sources=[dict(ref,passages=[dict(valid,quote="XYZ")])])["isError"])
+        self.assertEqual(self.call("vault_note_search",note_id="citation")["structuredContent"]["notes"][0],
+                         ok["structuredContent"])
+
+    def test_note_passage_rejects_corrupt_binary_and_unconfirmed_source(self):
+        scope=self.vault.scope(self.store.get_binding())
+        args=dict(note_id="citation",expected_revision=0,title="Source",text="Summary",confirmed_by_owner=True)
+        for i,(name,data) in enumerate((("pic.png",b"ABC"),("bad.txt",b"ABC\xff"),("clean.txt",b"ABC"))):
+            item=self.vault.save(scope,str(i),self.clock,name,"file",data,[])
+            ref={"vault_id":item["vault_id"],"expected_revision":1,
+                 "passages":[{"start":0,"end":3,"quote":"ABC"}]}
+            result=self.request("tools/call",{"name":"vault_note_save","arguments":dict(args,sources=[ref],confirmed_by_owner=False)})
+            self.assertTrue("error" in result or result["result"]["isError"])
+            if i==2:
+                self.vault.blob(scope,item["date_utc"],item["sha256"]).write_bytes(b"XBC")
+            self.assertTrue(self.call("vault_note_save",**args,sources=[ref])["isError"])
+        self.assertEqual(self.call("vault_note_search",note_id="citation")["structuredContent"]["notes"],[])
+
     def test_integrity_fail_closed(self):
         _, _, saved = self.save()
         scope = self.vault.scope(self.store.get_binding())
