@@ -68,8 +68,10 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 16)
+        self.assertEqual(len(tools), 18)
         self.assertIn("vault_preview", tools)
+        self.assertIn("vault_trash", tools)
+        self.assertIn("vault_restore", tools)
         self.assertIn("read_weixin_message", tools)
         self.assertIn("vault_search", tools)
         self.assertIn("events", self.request("server/discover")["result"]["capabilities"])
@@ -175,6 +177,68 @@ class VaultTests(unittest.TestCase):
         self.assertTrue(self.call("vault_preview", vault_id=file["vault_id"])["isError"])
         corrupt = self.vault.save(scope, "bad-fixture", self.clock, "x.png", "image", b"not an image", [])
         self.assertTrue(self.call("vault_preview", vault_id=corrupt["vault_id"])["isError"])
+
+    def test_trash_restore_after_restart_exact_original(self):
+        mid, aid, saved = self.save()
+        vid = saved["vault_id"]
+        missing = self.request("tools/call", {"name":"vault_trash", "arguments":{"vault_id":vid,"expected_revision":1}})
+        self.assertTrue("error" in missing or missing["result"]["isError"])
+        trashed = self.call("vault_trash", vault_id=vid, expected_revision=1, confirmed_by_owner=True)["structuredContent"]
+        self.assertEqual(trashed["state"], "trash")
+        self.assertEqual(trashed["revision"], 2)
+        self.assertEqual(self.call("vault_trash", vault_id=vid, expected_revision=1, confirmed_by_owner=True)["structuredContent"], trashed)
+        self.assertEqual(self.call("vault_search", kind="image")["structuredContent"]["items"], [])
+        self.assertEqual(self.call("vault_search", state="trash")["structuredContent"]["items"], [trashed])
+        self.assertTrue(self.call("vault_preview", vault_id=vid)["isError"])
+        self.assertEqual(self.call("vault_save", message_id=mid, attachment_id=aid)["structuredContent"]["state"], "trash")
+        request = self.inbound("2", "return", media=False)
+        work = self.call("read_weixin_message", message_id=request)["structuredContent"]["processing"]
+        result = self.call("vault_return", message_id=request, vault_id=vid, processing_id=work["processing_id"], revision=work["revision"], reply_key="deleted")
+        self.assertTrue(result["isError"])
+        counts = self.call("vault_status")["structuredContent"]
+        self.assertEqual(counts["files"], 0)
+        self.assertEqual(counts["trash_files"], 1)
+        self.assertEqual(counts["total_bytes"], len(self.picture))
+        self.vault = Vault(self.root / "vault")
+        self.adapter = adapter_class(self.vault)(self.bridge)
+        restored = self.call("vault_restore", vault_id=vid, expected_revision=2, confirmed_by_owner=True)["structuredContent"]
+        self.assertEqual(restored["revision"], 3)
+        self.assertEqual(restored["state"], "active")
+        self.assertTrue(self.call("vault_trash", vault_id=vid, expected_revision=1, confirmed_by_owner=True)["isError"])
+        scope = self.vault.scope(self.store.get_binding())
+        self.assertEqual(self.vault.read(scope, vid)[1], self.picture)
+
+    def test_trash_is_item_scoped_not_shared_file_or_other_owner(self):
+        _, _, one = self.save()
+        mid, aid = self.inbound("2")
+        two = self.call("vault_save", message_id=mid, attachment_id=aid)["structuredContent"]
+        self.call("vault_trash", vault_id=one["vault_id"], expected_revision=1, confirmed_by_owner=True)
+        scope = self.vault.scope(self.store.get_binding())
+        self.assertEqual(one["sha256"], two["sha256"])
+        self.assertEqual(self.vault.read(scope, two["vault_id"])[1], self.picture)
+        foreign = self.vault.scope({"id":"test-account", "owner":"different"})
+        self.assertEqual(self.vault.search(foreign, state="trash")["items"], [])
+        with self.assertRaises(Exception): self.vault.set_trashed(foreign, one["vault_id"], 2, False, True)
+        self.vault.quota = len(self.picture)*2
+        mid, aid = self.inbound("3")
+        self.assertTrue(self.call("vault_save", message_id=mid, attachment_id=aid)["isError"])
+
+    def test_restore_rejects_corrupt_original_and_keeps_trash(self):
+        _, _, saved = self.save()
+        self.call("vault_trash", vault_id=saved["vault_id"], expected_revision=1, confirmed_by_owner=True)
+        scope = self.vault.scope(self.store.get_binding())
+        self.vault.blob(scope, saved["date_utc"], saved["sha256"]).write_bytes(b"corrupt")
+        self.assertTrue(self.call("vault_restore", vault_id=saved["vault_id"], expected_revision=2, confirmed_by_owner=True)["isError"])
+        self.assertEqual(self.call("vault_search", state="trash")["structuredContent"]["items"][0]["revision"], 2)
+
+    def test_migrate_pre_trash_archive(self):
+        _, _, saved = self.save()
+        with self.vault.db() as db:
+            db.execute("ALTER TABLE items DROP COLUMN trashed")
+            db.execute("ALTER TABLE items DROP COLUMN revision")
+        self.vault = Vault(self.root / "vault")
+        self.adapter = adapter_class(self.vault)(self.bridge)
+        self.assertEqual(self.call("vault_search", kind="image")["structuredContent"]["items"], [saved])
 
     def test_integrity_fail_closed(self):
         _, _, saved = self.save()
