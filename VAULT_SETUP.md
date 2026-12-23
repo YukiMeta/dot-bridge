@@ -13,7 +13,7 @@
 
 ## 独立新安装的接入方法
 
-完成 [RUNTIME.md](RUNTIME.md) 中的固定上游准备、用户授权和**新**私人配置。当前生成器仍默认使用上游 11 个工具。仅在尚未启动的新安装，检查生成的 `tunnel.yaml`，保留官方 tunnel 客户端、现有控制面及单个 `main` 通道，只替换 `mcp.commands[0].command` 为下面完整命令（绝对路径以实际主机为准；包含空格时按 shell 规则引用）。不要修改已经运行的生产 profile，不创建第二 Tunnel 或第二微信消费者。
+首选 [BUNDLE_INSTALL.md](BUNDLE_INSTALL.md) 和 `install_bundle.py`，自动生成单一 MCP 入口，无需手工修改 YAML。以下仅为旧版独立新安装的手工接入备选。完成 [RUNTIME.md](RUNTIME.md) 中的固定上游准备、用户授权和**新**私人配置。仅在尚未启动的新安装，检查生成的 `tunnel.yaml`，保留官方 tunnel 客户端、现有控制面及单个 `main` 通道，只替换 `mcp.commands[0].command` 为下面完整命令（绝对路径以实际主机为准；包含空格时按 shell 规则引用）。不要修改已经运行的生产 profile，不创建第二 Tunnel 或第二微信消费者。
 
 ```sh
 /ABSOLUTE/PROJECT/bridge-runtime/.venv/bin/python -B /ABSOLUTE/PROJECT/vault_runtime.py --upstream-dir /ABSOLUTE/PROJECT/bridge-runtime --config /ABSOLUTE/PRIVATE/bridge.json --vault-dir /ABSOLUTE/PRIVATE-ARCHIVE --enable-vault
