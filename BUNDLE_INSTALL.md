@@ -1,6 +1,6 @@
 # 一次添加：一个私有 MCP，扫码连接自己的 Dot（实验版）
 
-这条是新的**整包**安装路线。它仍采用真实固定 MIT 微信运行时，并在同一个 MCP 里提供 Vault 的 7 个工具；不依赖作者的 Mac、Tunnel 或微信账号。当前安装器只能生成新的独立配置和系统服务，还没有验证新用户实际扫码、手机收发或宿主重启。开通账号和扫码必须由本人操作。先读 [RUNTIME.md](RUNTIME.md) 与 [VAULT_SETUP.md](VAULT_SETUP.md)。
+这条是新的**整包**安装路线。它仍采用真实固定 MIT 微信运行时，并在同一个 MCP 里提供 Vault 的 8 个工具；不依赖作者的 Mac、Tunnel 或微信账号。当前安装器只能生成新的独立配置和系统服务，还没有验证新用户实际扫码、手机收发或宿主重启。开通账号和扫码必须由本人操作。先读 [RUNTIME.md](RUNTIME.md) 与 [VAULT_SETUP.md](VAULT_SETUP.md)。
 
 ## 1. 把海报发给 Dot，由 Dot 准备常驻宿主
 
@@ -34,7 +34,7 @@ python3 install_bundle.py \
 
 Dot 在本人授权后启动刚才生成的**新**服务（此时尚无绑定）以支持工具发现。Linux 默认目录用 `systemctl --user daemon-reload` 然后 `systemctl --user start wechat-gpt-bridge.service`；Mac 使用 `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.wechat-gpt-bridge.plist"` 后检查是否启动，必要时 `launchctl kickstart "gui/$(id -u)/com.wechat-gpt-bridge"`（不使用 `-k`）。如选自定义服务目录，用安装器返回的路径及相应系统管理方式。启动失败查 health/ready，不创建第二实例。本人另行选择是否开机自启；Mac 登录后才能常驻，Linux 用户服务在退出登录后的行为需要实测。
 
-在本人 ChatGPT 的 Plugins 中只添加一次私人 MCP（Connection: Tunnel），确认 11 个微信工具 + 7 个 Vault 工具和 `weixin.message`。只在本人私有授权边界内启用，禁止复制给别人使用自己的 Tunnel 或配置。[官方 Tunnel 指南](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。
+在本人 ChatGPT 的 Plugins 中只添加一次私人 MCP（Connection: Tunnel），确认 11 个微信工具 + 8 个 Vault 工具和 `weixin.message`。只在本人私有授权边界内启用，禁止复制给别人使用自己的 Tunnel 或配置。[官方 Tunnel 指南](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。
 
 随后由 Dot 停止刚创建的新服务，运行已生成的普通 CLI 的 `login-start`、用固定上游 `scripts/render_login_qr.py` 在本机显示新二维码，由本人微信扫码；`login-poll` 确认后清理临时二维码。保留接收暂停，确保与现有微信绑定没有第二消费者。详见 [上游固定登录指南](https://github.com/cd233ljx/wechat-dot-bridge/blob/3a7595d17dae95afadbda5cbc22573fff96727a9/docs/INSTALL.md)。
 
@@ -44,4 +44,4 @@ Dot 在本人授权后启动刚才生成的**新**服务（此时尚无绑定）
 
 用户在手机微信发唯一标记的文字并确认对应回复可见；发送无敏感图片并明确请求保存、添加标签，换日后查询和返还原件；核对手机接收文件、字节完整性、重启恢复、重复消息处理以及订阅续期。API accepted 和测试夹具都不是手机收到。没有远端主机授权、账号授权或本人扫码时，准确标明阻塞，只完成无需本人的步骤。
 
-本地执行 7 项安装器合成测试：Linux、macOS 生成一通道一个服务、路径与权限、旧状态拒绝、旧配置不覆盖、目录冲突/符号链接拒绝、密钥权限及代理验证。未触发定时服务、账号绑定或联网。另新增生成命令的真实 stdio 测试：在 GitHub Linux runner 启动未绑定进程，此前版本 15 个工具与 Events 的真实未绑定启动已在 [GitHub Actions](https://github.com/YukiMeta/wechat-gpt-bridge/actions/runs/51228233779) 通过。归档预览和本地日期搜索版 16 个工具也已在 [GitHub Actions](https://github.com/YukiMeta/wechat-gpt-bridge/actions/runs/51231333574) 通过。当前加入可撤销归档后为 18 个工具，重新运行该进程测试。即使 CI 通过，仍须在真实持久宿主完成扫码和手机验收。
+本地执行 7 项安装器合成测试：Linux、macOS 生成一通道一个服务、路径与权限、旧状态拒绝、旧配置不覆盖、目录冲突/符号链接拒绝、密钥权限及代理验证。未触发定时服务、账号绑定或联网。另新增生成命令的真实 stdio 测试：在 GitHub Linux runner 启动未绑定进程，此前版本 15 个工具与 Events 的真实未绑定启动已在 [GitHub Actions](https://github.com/YukiMeta/wechat-gpt-bridge/actions/runs/51228233779) 通过。归档预览和本地日期搜索版 16 个工具也已在 [GitHub Actions](https://github.com/YukiMeta/wechat-gpt-bridge/actions/runs/51231333574) 通过。可撤销归档版 18 个工具已在 [GitHub Actions](https://github.com/YukiMeta/wechat-gpt-bridge/actions/runs/51240732459) 通过；本地视频取帧版增至 19 个工具，重新执行进程测试。即使 CI 通过，仍须在真实持久宿主完成扫码和手机验收。

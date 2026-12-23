@@ -17,7 +17,7 @@
 
 ## 从零开始
 
-**优先使用 [BUNDLE_INSTALL.md](BUNDLE_INSTALL.md)** 的整包安装器，自动生成一个 Tunnel profile、一个 MCP（18 项工具）和一套新服务；以下保留原 11 项通信工具的底层参考流程。
+**优先使用 [BUNDLE_INSTALL.md](BUNDLE_INSTALL.md)** 的整包安装器，自动生成一个 Tunnel profile、一个 MCP（19 项工具）和一套新服务；以下保留原 11 项通信工具的底层参考流程。
 
 可以把 [DOT_AUTO_SETUP.md](DOT_AUTO_SETUP.md) 发给自己的 Dot，由它在授权后按检查点协助安装。
 
