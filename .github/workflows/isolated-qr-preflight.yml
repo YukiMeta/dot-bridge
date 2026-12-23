@@ -1,0 +1,32 @@
+name: Isolated live QR preflight
+on:
+  workflow_dispatch:
+    inputs:
+      request_unscanned_qr:
+        description: 'Request one unscanned test challenge (no binding or artifacts)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: isolated-qr-preflight
+  cancel-in-progress: false
+jobs:
+  live-qr-preflight:
+    if: inputs.request_unscanned_qr == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare pinned public runtime and run one isolated preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/uv-tool"
+          "$RUNNER_TEMP/uv-tool/bin/python" -m pip install --disable-pip-version-check uv==0.12.1
+          PATH="$RUNNER_TEMP/uv-tool/bin:$PATH" python3 prepare_runtime.py --fetch --dir "$RUNNER_TEMP/qr-runtime"
+          "$RUNNER_TEMP/uv-tool/bin/uv" sync --project "$RUNNER_TEMP/qr-runtime" --locked --all-extras --python 3.12
+          python3 -B -m unittest -v test_qr_preflight.py
+          python3 -B qr_preflight.py --upstream-dir "$RUNNER_TEMP/qr-runtime" --request-unscanned-qr
