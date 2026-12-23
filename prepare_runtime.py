@@ -1,9 +1,13 @@
 """Prepare the separately licensed Linux runtime, without creating or starting a live bridge."""
 import argparse
+import json
+import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 UPSTREAM = 'https://github.com/cd233ljx/wechat-dot-bridge.git'
@@ -18,15 +22,68 @@ def git_output(directory, *args):
     return subprocess.check_output(['git', '-C', str(directory), *args], text=True).strip()
 
 
+def unix_socket_available():
+    """Test the local worker feature in a disposable private directory only."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="wgb-", dir="/tmp") as directory:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(Path(directory) / "probe.sock"))
+                listener.listen(1)
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+def user_service_available(host):
+    """Query the existing user service manager; never start or enable anything."""
+    commands = {
+        "Darwin": ["launchctl", "print", f"gui/{os.getuid()}"],
+        "Linux": ["systemctl", "--user", "show", "--property=Version", "--value"],
+    }
+    if host not in commands:
+        return False
+    try:
+        return subprocess.run(commands[host], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=5, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def host_preflight():
+    """Return only coarse capabilities, not paths, environment, account IDs or logs."""
+    host = platform.system()
+    checks = {
+        "supported_os": host in ("Linux", "Darwin"),
+        "python_supported": sys.version_info >= (3, 11),
+        "git_available": shutil.which("git") is not None,
+        "uv_available": shutil.which("uv") is not None,
+        "unix_socket_available": unix_socket_available(),
+        "user_service_available": user_service_available(host),
+    }
+    return {"phase": "host_preflight", "checks": checks,
+            "host_ready_to_prepare": all(checks.values()),
+            "persistent_host_verified": False,
+            "live_connection_verified": False}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--dir', type=Path, default=Path('bridge-runtime'), help='new isolated directory for upstream; no existing installation')
     p.add_argument('--fetch', action='store_true', help='download the pinned, MIT-licensed upstream source only')
     p.add_argument('--test', action='store_true', help='with an explicit choice, install locked dependencies and run upstream fixture tests')
+    p.add_argument('--host-check', action='store_true',
+                   help='check host prerequisites before fetching or configuring; no service or account access')
     args = p.parse_args()
+    if args.host_check:
+        if args.fetch or args.test:
+            p.error('--host-check is separate from --fetch or --test.')
+        report = host_preflight()
+        print(json.dumps(report))
+        return 0 if report["host_ready_to_prepare"] else 2
     print(f'Host: {platform.system()} / Python {platform.python_version()}')
     print('Pinned source:', UPSTREAM, REVISION)
-    print('Production target: persistent Linux server with systemd; this script does not start a service.')
+    print('Production target: persistent Linux/systemd or experimental macOS/launchd host; this script does not start a service.')
     if not (args.fetch or args.test):
         print('No changes made. Review RUNTIME.md, then use --fetch and optionally --test.')
         return 0

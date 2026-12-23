@@ -5,6 +5,9 @@ import plistlib
 import shlex
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import prepare_runtime
 
 from install_bundle import prepare_bundle, NAME, LABEL
 
@@ -132,5 +135,56 @@ class BundleInstallTests(unittest.TestCase):
         self.assertFalse(report["checks"]["wrapper"])
         for key in ("config_dir","state_dir","vault_dir","bin_dir","service_dir"):
             self.assertFalse(self.args[key].exists())
+
+
+class HostPreflightTests(unittest.TestCase):
+    def test_preflight_reports_failures_without_paths_or_identity(self):
+        with patch.object(prepare_runtime.platform, "system", return_value="Linux"), \
+                patch.object(prepare_runtime.shutil, "which", return_value="/private/path"), \
+                patch.object(prepare_runtime, "unix_socket_available", return_value=False), \
+                patch.object(prepare_runtime, "user_service_available", return_value=False):
+            report = prepare_runtime.host_preflight()
+        self.assertFalse(report["host_ready_to_prepare"])
+        self.assertFalse(report["persistent_host_verified"])
+        self.assertFalse(report["live_connection_verified"])
+        self.assertTrue(report["checks"]["git_available"])
+        self.assertNotIn("/private/path", json.dumps(report))
+
+    def test_host_checks_allow_ready_but_not_live_verification(self):
+        with patch.object(prepare_runtime.platform, "system", return_value="Darwin"), \
+                patch.object(prepare_runtime.shutil, "which", return_value="/tool"), \
+                patch.object(prepare_runtime, "unix_socket_available", return_value=True), \
+                patch.object(prepare_runtime, "user_service_available", return_value=True):
+            report = prepare_runtime.host_preflight()
+        self.assertTrue(report["host_ready_to_prepare"])
+        self.assertFalse(report["persistent_host_verified"])
+        self.assertFalse(report["live_connection_verified"])
+
+    def test_socket_denied_fails_and_removes_probe(self):
+        with tempfile.TemporaryDirectory() as base:
+            work = Path(base) / "probe"
+            work.mkdir()
+            with patch.object(prepare_runtime.tempfile, "TemporaryDirectory") as make, \
+                    patch.object(prepare_runtime.socket, "socket", side_effect=PermissionError):
+                make.return_value.__enter__.return_value = str(work)
+                self.assertFalse(prepare_runtime.unix_socket_available())
+                make.return_value.__exit__.assert_called_once()
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_service_manager_query_not_mutating(self):
+        with patch.object(prepare_runtime.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertTrue(prepare_runtime.user_service_available("Linux"))
+            self.assertEqual(run.call_args.args[0], ["systemctl", "--user", "show", "--property=Version", "--value"])
+            self.assertEqual(run.call_args.kwargs["stdout"], prepare_runtime.subprocess.DEVNULL)
+            self.assertTrue(prepare_runtime.user_service_available("Darwin"))
+            self.assertEqual(run.call_args.args[0][:2], ["launchctl", "print"])
+            run.side_effect = prepare_runtime.subprocess.TimeoutExpired("fixture", 5)
+            self.assertFalse(prepare_runtime.user_service_available("Linux"))
+
+    def test_unsupported_os_no_command(self):
+        with patch.object(prepare_runtime.subprocess, "run") as run:
+            self.assertFalse(prepare_runtime.user_service_available("Windows"))
+            run.assert_not_called()
 
 if __name__=='__main__':unittest.main()

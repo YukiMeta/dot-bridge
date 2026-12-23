@@ -8,8 +8,8 @@
 |---|---|
 | 海报 | 扫海报或让自己的 Dot 读取其中 URL，打开 [公开仓库](https://github.com/YukiMeta/wechat-gpt-bridge) 与 README；旧 dot-bridge 链接需能正确重定向。 |
 | ChatGPT 账号 | 目标用户的网页 Plugins 中可见创建自定义 MCP 的入口，并有目标工作区使用权限；该用户自身的 Dot 已可用。 |
-| Tunnel / Events | 该用户有 Platform Tunnel 所需权限；预期能将私有 Tunnel 关联目标 ChatGPT 工作区并在创建 MCP 时选择。核查目标 Dot 支持 Events；实际订阅最终在 D 验收。 |
-| 常驻宿主 | 用户批准一台长期在线的 Linux 或 Mac。临时 Dot 容器不能充当生产桥；先不买主机。 |
+| Tunnel / Events | 该用户有 Platform Tunnel 所需权限；预期能将私有 Tunnel 关联目标 ChatGPT 工作区并在创建 MCP 时选择。核查目标 Dot 支持 Events；实际订阅最终在 C/D 验收。 |
+| 常驻宿主 | 用户批准一台长期在线的 Linux 或 Mac。临时 Dot 容器不能充当生产桥；先不买主机。实际运行 `python3 prepare_runtime.py --host-check` 须通过。 |
 
 账号权限可能因计划、组织或工作区而异。核对 [官方 Tunnel 权限及关联](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)、[ChatGPT 添加自定义 MCP](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)。第一步不通过就停，不能借作者、朋友或现有生产服务的凭据绕过。
 
